@@ -51,9 +51,7 @@ def test_a_round_has_one_to_three_threats_of_different_kinds():
 
 def test_crew_threats_hide_as_a_crew_member_who_does_not_uphold_the_law(monkeypatch):
     game = new_game()
-    monkeypatch.setattr(antagonists.random, "sample", lambda kinds, count: ["Vampire", "Wizard", "Traitor"][:count])
-    monkeypatch.setattr(antagonists.random, "randint", lambda low, high: high)
-    monkeypatch.setattr(antagonists.random, "shuffle", lambda items: None)
+    fix_random(monkeypatch, antagonists, sample=lambda kinds, count: ["Vampire", "Wizard", "Traitor"][:count])
     hosts = [npc["name"] for npc in game.station_crew if npc["job"] not in LAW_ABIDING_JOBS]
     vampire, wizard, traitor = new_threats(ANTAGONIST, game.station_crew)
     assert (vampire["crew_name"], vampire["name"]) == (hosts[-1], f"{hosts[-1]} the Vampire")
@@ -66,8 +64,7 @@ def test_crew_threats_hide_as_a_crew_member_who_does_not_uphold_the_law(monkeypa
 
 def test_a_crew_threat_with_nobody_to_hide_as_comes_from_outside(monkeypatch):
     guards = [npc for npc in new_game().station_crew if npc["job"] in LAW_ABIDING_JOBS]
-    monkeypatch.setattr(antagonists.random, "sample", lambda kinds, count: ["Traitor"])
-    monkeypatch.setattr(antagonists.random, "randint", lambda low, high: low)
+    fix_random(monkeypatch, antagonists, randint=lambda low, high: low, sample=lambda kinds, count: ["Traitor"])
     (traitor,) = new_threats(ANTAGONIST, guards)
     assert (traitor["crew_name"], traitor["name"]) == (None, "the Traitor")
 

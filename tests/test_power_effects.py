@@ -1,6 +1,8 @@
 import time
 
-from helpers import at, choose, crew, give, last_message, new_game, notes
+import pytest
+
+from helpers import at, choose, crew, fix_random, give, last_message, new_game, notes
 from space_online.game.helper_methods import jail, random_events
 from space_online.game.helper_methods.crew_work import ENGINEER_WORK_SECONDS, tick_crew_work
 from space_online.game.helper_methods.jail import (
@@ -38,6 +40,19 @@ def test_station_announcements_only_get_through_while_the_communication_array_is
     assert notes(game)[-1].endswith("It docks at Departures in 5m 0s.")
     game.alert("Door Control", "Still works.")
     assert len(game._messages) == 2
+
+
+@pytest.mark.parametrize("array_up", [True, False])
+def test_an_announcement_leaves_its_note_once_whether_or_not_it_gets_through(array_up):
+    game = new_game()
+    if not array_up:
+        fault_system(power(game), "communication_array")
+    game.announce("Crew Shuttle", "Docked.", "warning", note=True)
+    game.announce("Crew Shuttle", "Leaving.", note="The shuttle left.")
+    game.announce("Crew Shuttle", "Gone.")
+    heard = [("Crew Shuttle", "Docked.", "warning"), ("Crew Shuttle", "Leaving.", "info"),
+             ("Crew Shuttle", "Gone.", "info")]
+    assert (game._messages, notes(game)) == (heard if array_up else [], ["Docked.", "The shuttle left."])
 
 
 def test_nobody_can_be_called_while_the_communication_array_is_down():
@@ -78,7 +93,7 @@ def test_nobody_is_scanned_for_warrants_while_the_security_systems_are_down(monk
     fault_system(power(game), "security_systems")
     assert game._handle_hallway_security_encounter(guard) is False
 
-    monkeypatch.setattr(random_events.random, "choice", lambda options: "security")
+    fix_random(monkeypatch, random_events, pick=lambda options: "security")
     random_events.bot_moves_by(game)
     assert not is_jailed(game.player_data)
     assert last_message(game) == ("Security Bot", "A security bot scans you briefly and continues on its patrol.")

@@ -1,4 +1,10 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
 from helpers import (
+    drain,
     give,
     index_of,
     item_action,
@@ -10,8 +16,11 @@ from helpers import (
     select_item,
     tick_after,
 )
+from space_online.game.helper_methods.artifacts import new_artifact
 from space_online.game.helper_methods.needs import DEFAULT_FEEDS, DEFAULT_QUENCHES
+from space_online.game.objects.drinks import DRINKS_MENU, drink_item
 from space_online.game.objects.items import (
+    ALL_ITEMS,
     add_to_inventory,
     get_item_definition,
     inventory_item_count,
@@ -81,6 +90,38 @@ def test_tools_offer_drop_but_not_use():
     assert (ctx["title"], [a["name"] for a in ctx["actions"]]) == ("Actions: Wrench", ["drop"])
     game.perform("panel.item_action", {"name": "use"})
     assert game._messages == []
+
+
+def registered_by_the_game():
+    """The inventory action names and the held action names registered once the game is loaded. A fresh interpreter
+    loads it, so a module that only a test imports does not count."""
+    script = ("import json; import space_online.game.main; from space_online.game.objects import items; "
+              "print(json.dumps([list(items._ITEM_ACTIONS), list(items._HELD_ACTIONS)]))")
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_the_game_registers_every_action_an_item_names():
+    """Examine is the inventory's own button, so it is the one name that is not an item action."""
+    item_actions, held_actions = registered_by_the_game()
+    definitions = [*ALL_ITEMS.values(), new_artifact(), drink_item("Beer", DRINKS_MENU["Beer"])]
+    named = {action for item in definitions for action in item["actions"]} - {"examine"}
+    held = {action for item in definitions for action in item.get("held_actions", [])}
+    assert (named - set(item_actions), held - set(held_actions)) == (set(), set())
+
+
+def test_every_item_that_offers_use_does_something_when_used():
+    for item_id in ALL_ITEMS:
+        game = give(new_game(), item_id)
+        select_item(game, 0)
+        game.perform("panel.actions", {})
+        if "use" not in [action["name"] for action in panel(game)["ctx"]["actions"]]:
+            continue
+        drain(game)
+        game.perform("panel.item_action", {"name": "use"})
+        assert reports(game) or panel(game)["type"] != "item_actions", item_id
 
 
 def test_reading_a_book_and_the_station_map():

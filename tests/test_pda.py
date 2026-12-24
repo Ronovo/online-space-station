@@ -528,6 +528,7 @@ def test_a_guide_file_can_only_be_read_even_at_the_computer():
         game.perform(action, args)
         assert shown_panel(game)[0] == "file", action
     game.ui["panels"].append({"type": "file_edit", "path": "guide/Kitchen.md"})
+    game.perform("panel.save", {"text": "mine now"})
     assert shown_panel(game)[0] == "file"
     game.perform("game.close_panel", {})
     game.perform("panel.delete", {"path": "guide/Kitchen.md"})

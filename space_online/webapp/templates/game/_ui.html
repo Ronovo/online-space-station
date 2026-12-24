@@ -37,7 +37,10 @@
   <div class="hand-row">
     <span>{{ hand.label }}: {{ hand.held or "Empty" }}</span>
     {% if hand.held %}
-      {{ btn("Unequip", "panel.unequip", {"side": hand.side}, "btn-small") }}
+      <div class="hand-buttons">
+        {% for action in hand.actions %}{{ btn(action.label, "panel.held_action", {"side": hand.side, "name": action.name}, "btn-small") }}{% endfor %}
+        {{ btn("Unequip", "panel.unequip", {"side": hand.side}, "btn-small") }}
+      </div>
     {% elif can_equip and hand.can_equip %}
       {{ btn("Equip Left" if hand.side == "left" else "Equip Right", "panel.equip", {"side": hand.side}, "btn-small") }}
     {% endif %}

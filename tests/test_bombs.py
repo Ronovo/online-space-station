@@ -6,6 +6,7 @@ from helpers import (
     choose,
     ctx,
     feedback,
+    fix_random,
     item_action,
     messages,
     new_game,
@@ -14,7 +15,7 @@ from helpers import (
     select_item,
     tank_mix,
 )
-from space_online.game.helper_methods import bombs, gas_mix, random_events
+from space_online.game.helper_methods import antagonists, bombs, gas_mix, random_events
 from space_online.game.helper_methods.antagonists import THREAT_TYPES, tick_threats
 from space_online.game.helper_methods.bombs import (
     BLAST_SIZES,
@@ -79,7 +80,7 @@ def stand_in(game, key):
 
 
 def first_limb(monkeypatch):
-    monkeypatch.setattr(bombs.random, "choice", lambda options: options[0])
+    fix_random(monkeypatch, bombs)
 
 
 def open_valve(game):
@@ -470,7 +471,7 @@ def test_the_traitor_plants_a_ticking_medium_bomb_in_a_room_and_the_station_is_t
     traitor = loose_threat("Traitor", crew_name=game.station_crew[0]["name"], revealed=False, acts=0, next_act_at=0,
                      reveal_after=3, objective={"kind": "sabotage", "target": None, "progress": 0}, hurt=[])
     game.player_data["threats"] = [traitor]
-    monkeypatch.setattr(bombs.random, "choice", lambda options: next(
+    fix_random(monkeypatch, antagonists, bombs, pick=lambda options: next(
         (pick for pick in ("bomb", KITCHEN_KEY) if pick in options), options[0]))
     tick_threats(game)
     (bomb,) = game.player_data["floor"][KITCHEN_KEY]
@@ -543,7 +544,7 @@ def test_the_range_log_keeps_the_last_few_tests():
 def test_a_scientist_in_atmospherics_is_asked_for_a_bomb_test_and_the_range_finishes_it(monkeypatch):
     game = on_range(hot_bomb(0.25), hot_bomb(0.5))
     picks = iter([random_events._bomb_test_event, "Medium"])
-    monkeypatch.setattr(random_events.random, "choice", lambda options: next(picks))
+    fix_random(monkeypatch, random_events, pick=lambda options: next(picks))
     event = build_job_event(game)
     assert (event["title"], event["desc"]) == (
         "Bomb Test", "Central Command wants a Medium blast tested on the Atmospherics test range. Build a transfer "

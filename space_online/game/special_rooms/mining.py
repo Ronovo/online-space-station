@@ -213,8 +213,8 @@ class Mining(SpecialRoomBase):
         self.mining["rocks"] = 0
         if self.mining["magnet_since"] is not None:
             self.mining["magnet_since"] = elapsed_seconds
-        self.add_note(f"Mined {counted(waiting, 'rock')} from the magnet: {_ore_summary(ores)}.")
-        self.game.alert("Mining", f"You break up {counted(waiting, 'rock')} and get {_ore_summary(ores)}.")
+        self.game.alert("Mining", f"You break up {counted(waiting, 'rock')} and get {_ore_summary(ores)}.",
+                        note=f"Mined {counted(waiting, 'rock')} from the magnet: {_ore_summary(ores)}.")
 
     @room_action(station="locker_room")
     def board_shuttle(self):
@@ -232,7 +232,7 @@ class Mining(SpecialRoomBase):
             "artifacts": 0,
             "log": [f"The shuttle sets down on {planet['name']}."],
         }
-        self.add_note(f"Took the shuttle down to {planet['name']}.")
+        self.game.add_note(f"Took the shuttle down to {planet['name']}.")
 
     # --- The surface -----------------------------------------------------------
 
@@ -280,9 +280,9 @@ class Mining(SpecialRoomBase):
         name = _ore_name(ore_id)
         self.mining["identified"].append(ore_id)
         self.expedition["log"] = [f"Your PDA identifies the vein: {name}."]
-        self.add_note(f"Identified {name} with the PDA.")
         self.game.alert("PDA Scan: Vein", f"{name}. Exports for {ORE_VALUES[ore_id]} credits. "
-                                          f"Found on {_planets_with(ore_id)}.")
+                                          f"Found on {_planets_with(ore_id)}.",
+                        note=f"Identified {name} with the PDA.")
 
     @room_action
     def return_to_station(self):
@@ -294,8 +294,8 @@ class Mining(SpecialRoomBase):
         self.mining["expedition"] = None
         summary = _haul_summary(expedition)
         if summary:
-            self.add_note(f"Came back from {planet['name']} with {summary}.")
-            self.game.alert("Back Aboard", f"The shuttle docks. You unload {summary}.")
+            self.game.alert("Back Aboard", f"The shuttle docks. You unload {summary}.",
+                            note=f"Came back from {planet['name']} with {summary}.")
         else:
             self.game.alert("Back Aboard", "The shuttle docks. You came back empty-handed.")
 
@@ -322,12 +322,12 @@ def _rescued(game, fight):
     planet = PLANETS[mining["expedition"]["planet"]]
     monster = fight["monster"]
     mining["expedition"] = None
-    game.add_note(f"Was beaten by a {monster} on {planet['name']} and lost the trip's ore.")
     game.alert(
         "Rescued",
         f"The {monster} is too much for you. The shuttle's rescue drone drags you aboard and "
         "flies you back to the Mining Bay. The ore you dug up is left behind. Get treated in MedBay.",
         kind="warning",
+        note=f"Was beaten by a {monster} on {planet['name']} and lost the trip's ore.",
     )
 
 

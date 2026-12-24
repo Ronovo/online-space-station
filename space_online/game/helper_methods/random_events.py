@@ -26,6 +26,7 @@ from space_online.game.helper_methods.npc_movement import JOB_POSTS, can_work, p
 from space_online.game.helper_methods.power_constants import FAULTABLE_SYSTEMS, fault_system, system_name, system_online
 from space_online.game.helper_methods.rounds import JOB_EVENT_INTERVAL_RANGE, secured
 from space_online.game.helper_methods.shuttle_talk import seated_crew
+from space_online.game.helper_methods.station_power import switch_solar
 from space_online.game.helper_methods.stock_market import generate_market_tip
 from space_online.game.helper_methods.ui_panels import choice_handler
 from space_online.game.helper_methods.window_stock import other_side
@@ -365,7 +366,8 @@ def _engineer_event(game):
         )
 
         def effect():
-            power.update(solar_charging=False, solar_tripped_at=elapsed)
+            switch_solar(power, False)
+            power["solar_tripped_at"] = elapsed
             game.add_note("Solar arrays went offline and need to be restarted.")
 
         return _job_event("Solar Panels Offline", desc, effect)
@@ -752,8 +754,7 @@ def give_remedy(game, crew_name, remedy):
     game.player_data["credits"] += reward
     message = (f"You give {crew_name} your {get_item_definition(remedy)['name']}. They feel better at once and pay "
                f"you {reward} credits.")
-    game.alert("Taken Ill", message)
-    game.add_note(message)
+    game.alert("Taken Ill", message, note=True)
 
 
 @choice_handler("flight_leave_to_medics")

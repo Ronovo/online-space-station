@@ -5,18 +5,18 @@ ALCOHOL_DECAY_AMOUNT = 5
 DOCTOR_SOBER_FLOOR = 25
 
 
-def apply_alcohol_tick(player_data, elapsed_seconds):
+def apply_alcohol_tick(player_data, delta_seconds):
     """Decay alcohol_percent by 5% per ALCOHOL_DECAY_SECONDS while above 0.
 
     Uses an accumulator in player_data["damage_timers"]["alcohol_decay_acc"]
     so partial intervals carry across ticks.
     """
     alcohol = player_data["alcohol_percent"]
-    if alcohol <= 0 or elapsed_seconds <= 0:
+    if alcohol <= 0 or delta_seconds <= 0:
         return
 
     timers = player_data["damage_timers"]
-    acc = timers.get("alcohol_decay_acc", 0.0) + float(elapsed_seconds)
+    acc = timers.get("alcohol_decay_acc", 0.0) + float(delta_seconds)
     while acc >= ALCOHOL_DECAY_SECONDS and alcohol > 0:
         acc -= ALCOHOL_DECAY_SECONDS
         alcohol = max(0, alcohol - ALCOHOL_DECAY_AMOUNT)

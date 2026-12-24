@@ -6,6 +6,7 @@ from space_online.game.helper_methods.antagonists import alert_level, sightings
 from space_online.game.helper_methods.rounds import shuttle_status
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
 from space_online.game.helper_methods.hazards import HAZARDS, hazard_rooms
+from space_online.game.helper_methods.jail import is_jailed
 from space_online.game.helper_methods.npc_movement import can_work, is_posted
 from space_online.game.helper_methods.oxygen_helper import WARNING_THRESHOLDS
 from space_online.game.helper_methods.power_constants import BATTERY_BAND_COLORS, SYSTEM_NAMES, battery_band
@@ -86,7 +87,7 @@ def collect_station_status(player_data, station_crew):
         if member.get("warrant"):
             reason = member.get("warrant_reason") or "unknown"
             wanted_details.append({"name": name, "reason": reason, "kind": "wanted"})
-        if member.get("in_jail"):
+        if is_jailed(member):
             reason = member.get("warrant_reason") or member.get("fine_reason") or "detained"
             jailed_details.append({"name": name, "reason": reason, "kind": "jailed"})
         fine_amount = member.get("fine_amount") or 0

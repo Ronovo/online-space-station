@@ -1,9 +1,7 @@
 """The work the NPC crew get on with by themselves, on the master clock.
 
 Each kind of work belongs to a post, a job in a room. post_worker() says who is doing a post's work right now: its
-holder while they are at the post and fit to work. When the holder is jailed, too badly hurt, or the post is empty,
-the Captain covers it, and failing that the Head of Personnel covers the rooms a HoP has access to. Nobody covers a
-post the player holds: that work is the player's to do.
+holder, or whoever covers for them (see posts).
 
 Besides keeping the crew on their feet and the power on, that work is what fills the station stores (see stores)
 and puts dishes and drinks on the menus.
@@ -25,15 +23,10 @@ from space_online.game.helper_methods.engine import (
     wrecked,
 )
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
-from space_online.game.helper_methods.hazards import HAZARDS, clear_hazard, hazard_rooms, room_hazard
+from space_online.game.helper_methods.hazards import HAZARDS, clear_hazard, hazard_rooms
 from space_online.game.helper_methods.health_bands import heal_fully, is_incapacitated, overall_health
-from space_online.game.helper_methods.npc_movement import (
-    can_work,
-    on_duty_npc_for_job,
-    player_holds_post,
-    post_holder,
-)
 from space_online.game.helper_methods.mixing import add_to_stock
+from space_online.game.helper_methods.posts import post_status
 from space_online.game.helper_methods.station_air import (
     RESERVOIR_LOW,
     UPKEEP_MOLES,
@@ -69,11 +62,12 @@ from space_online.game.objects.dishes import DISHES, PANTRY_INGREDIENTS
 from space_online.game.objects.drinks import BASIC_RECIPES
 from space_online.game.objects.gases import AIR, ROOM_TEMP
 from space_online.game.helper_methods.power_constants import system_name
-from space_online.game.special_rooms.engineering import POWER_MODE_LEVELS, repair_system, set_system_level
-
-# The jobs that stand in for a post nobody can work, in the order they are tried, with the door access that lets
-# them: None is any room.
-COVER_JOBS = (("Captain", None), ("Head of Personnel", "HoP"))
+from space_online.game.helper_methods.station_power import (
+    POWER_MODE_LEVELS,
+    repair_system,
+    set_system_level,
+    switch_solar,
+)
 
 DOCTOR_WORK_SECONDS = 60
 ENGINEER_WORK_SECONDS = 90
@@ -101,19 +95,7 @@ def _worker_named(worker, job):
 
 def post_worker(game, job, room_key):
     """The NPC doing the work of job's post in room_key right now, or None when nobody is."""
-    if player_holds_post(game.player_data, job, room_key):
-        return None
-    crew = game.station_crew
-    holder = post_holder(crew, job, room_key)
-    if job != "Engineer" and room_hazard(game.player_data, room_key):
-        return None
-    if holder is not None and can_work(holder):
-        return holder if holder["on_duty"] else None
-    for cover_job, access in COVER_JOBS:
-        cover = on_duty_npc_for_job(crew, cover_job)
-        if cover is not None and cover_job != job and (access is None or access in ROOMS[room_key].access):
-            return cover
-    return None
+    return post_status(game, job, room_key).worker
 
 
 def _treat_the_worst_hurt(game, worker):
@@ -125,8 +107,7 @@ def _treat_the_worst_hurt(game, worker):
     heal_fully(patient)
     message = (f"{_worker_named(worker, 'Doctor')} treats {patient['name']} ({patient['job']}), "
                "who is fit for work again.")
-    game.announce("MedBay", message)
-    game.add_note(message)
+    game.announce("MedBay", message, note=True)
 
 
 def _keep_the_power_on(game, worker):
@@ -148,8 +129,7 @@ def _keep_the_power_on(game, worker):
         system_key = power["faults"][0]
         repair_system(game, system_key)
         message = f"{_worker_named(worker, 'Engineer')} repairs the {system_name(system_key)}."
-    elif not power["solar_charging"]:
-        power["solar_charging"] = True
+    elif switch_solar(power, True):
         message = f"{_worker_named(worker, 'Engineer')} restarts the solar array."
     elif power["system_levels"]["life_support"] == 0 and power["battery_level"] > 0:
         set_system_level(game, "life_support", POWER_MODE_LEVELS[power["power_mode"]]["life_support"])
@@ -175,8 +155,7 @@ def _keep_the_power_on(game, worker):
                    "Atmospherics.")
     else:
         return
-    game.announce("Engineering", message)
-    game.add_note(message)
+    game.announce("Engineering", message, note=True)
 
 
 def _send_up_ore(game, worker):
@@ -290,8 +269,7 @@ def _tend_the_air(game, worker):
         message = f"{who} fills {canister['label']} with {gas} and sends it down the tube to the Combustion Engine."
     else:
         return
-    game.announce("Atmospherics", message)
-    game.add_note(message)
+    game.announce("Atmospherics", message, note=True)
 
 
 def _mix_a_drink(game, worker):

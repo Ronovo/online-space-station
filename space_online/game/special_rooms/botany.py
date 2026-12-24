@@ -333,8 +333,8 @@ def use_hand(game, state, args):
             game.add_note(f"Applied Plentiful Harvest to planter {planter_index + 1}.")
         else:
             planter["ooze_applied"] = True
-            game.add_note(f'Applied "The Ooze" Mutagen to planter {planter_index + 1}.')
-            game.alert("Mutation", "The ooze soaks into the roots. This plant's harvest may come out changed.")
+            game.alert("Mutation", "The ooze soaks into the roots. This plant's harvest may come out changed.",
+                       note=f'Applied "The Ooze" Mutagen to planter {planter_index + 1}.')
         hands[hand_side] = None
         return
 
@@ -395,12 +395,10 @@ def announce_planter_changes(game):
         where = f"The {planter['plant']} in planter {index + 1}"
         if planter["dead"]:
             planter["announced"] = "dead"
-            game.alert("Plant Died", f"{where} died for lack of water.", kind="warning")
-            game.add_note(f"{where} died for lack of water.")
+            game.alert("Plant Died", f"{where} died for lack of water.", kind="warning", note=True)
         elif growth_stage >= GROWTH_STAGES:
             planter["announced"] = "mature"
-            game.alert("Plant Ready", f"{where} is ready to harvest.")
-            game.add_note(f"{where} is ready to harvest.")
+            game.alert("Plant Ready", f"{where} is ready to harvest.", note=True)
 
 
 def _vending_stock(game):

@@ -50,20 +50,20 @@ OXYGEN_DEPLETION_FOLLOWUP_MESSAGE = (
 )
 
 
-def damage_for_tick(timers, key, severity, elapsed_seconds):
+def damage_for_tick(timers, key, severity, delta_seconds):
     """Whole points of damage for the elapsed interval, scaled from 1x at the edge of a limit (severity 0) to 2x at
     its worst (severity 1). The fraction left over carries into the next tick in timers[key], so short ticks still
     add up."""
     damage = timers.get(key, 0.0) + BASE_DAMAGE_PER_TICK * (1 + severity) * max(
-        elapsed_seconds / float(OXYGEN_TICK_SECONDS), 0)
+        delta_seconds / float(OXYGEN_TICK_SECONDS), 0)
     whole = int(damage)
     timers[key] = damage - whole
     return whole
 
 
-def recovery_for_tick(timers, elapsed_seconds):
+def recovery_for_tick(timers, delta_seconds):
     """Whole % of oxygen damage that wears off over the elapsed interval, carrying the fraction over."""
-    recovery_acc = timers.get("oxygen_recovery_acc", 0.0) + elapsed_seconds / float(RECOVERY_SECONDS_PER_PERCENT)
+    recovery_acc = timers.get("oxygen_recovery_acc", 0.0) + delta_seconds / float(RECOVERY_SECONDS_PER_PERCENT)
     recovery_amount = int(recovery_acc)
     timers["oxygen_recovery_acc"] = recovery_acc - recovery_amount
     return recovery_amount
@@ -79,7 +79,7 @@ def life_support_entering_damage_range(previous, new):
     return new < KEEPS_UP_LEVEL <= previous
 
 
-def apply_oxygen_tick(player_data, station_crew, elapsed_seconds):
+def apply_oxygen_tick(player_data, station_crew, delta_seconds):
     """Apply what each crew member's breath does to them for one master clock tick: oxygen damage past the Oxygen,
     Carbon Dioxide or pressure limit, poison damage past the Plasma limit, and otherwise oxygen recovery, faster in
     Oxygen-rich air.
@@ -93,12 +93,12 @@ def apply_oxygen_tick(player_data, station_crew, elapsed_seconds):
         damage = member["damage"]
         if effects["poison"] is not None:
             damage["poison"] = min(DEATH_THRESHOLD, damage["poison"] + damage_for_tick(
-                timers, "poison_damage_acc", effects["poison"], elapsed_seconds))
+                timers, "poison_damage_acc", effects["poison"], delta_seconds))
 
         current_oxygen_damage = int(damage["oxygen"])
         if effects["oxygen"] is not None:
             new_oxygen_damage = min(DEATH_THRESHOLD, current_oxygen_damage + damage_for_tick(
-                timers, "oxygen_damage_acc", effects["oxygen"], elapsed_seconds))
+                timers, "oxygen_damage_acc", effects["oxygen"], delta_seconds))
             damage["oxygen"] = new_oxygen_damage
             if member is player_data:
                 events["crossed_warnings"] = [threshold for threshold in WARNING_THRESHOLDS
@@ -107,7 +107,7 @@ def apply_oxygen_tick(player_data, station_crew, elapsed_seconds):
             continue
 
         rate = RICH_RECOVERY_FACTOR if effects["rich"] else 1
-        recovery_amount = recovery_for_tick(timers, elapsed_seconds * rate)
+        recovery_amount = recovery_for_tick(timers, delta_seconds * rate)
         floor = recovery_floor_for(current_oxygen_damage)
         if current_oxygen_damage > floor and recovery_amount:
             damage["oxygen"] = max(floor, current_oxygen_damage - recovery_amount)

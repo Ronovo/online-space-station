@@ -17,10 +17,15 @@ import time
 MAX_TICK_SECONDS = 5.0
 
 
+def now():
+    """The wall-clock time in seconds. Everything in the game that needs real time reads it here."""
+    return time.time()
+
+
 def default_game_clock():
     return {
         "elapsed_seconds": 0.0,
-        "last_real_time": time.time(),
+        "last_real_time": now(),
     }
 
 
@@ -31,10 +36,10 @@ def advance(player_data):
     """
     clock = player_data["game_clock"]
 
-    now = time.time()
-    delta_seconds = min(MAX_TICK_SECONDS, max(0.0, now - clock["last_real_time"]))
+    real_time = now()
+    delta_seconds = min(MAX_TICK_SECONDS, max(0.0, real_time - clock["last_real_time"]))
     clock["elapsed_seconds"] += delta_seconds
-    clock["last_real_time"] = now
+    clock["last_real_time"] = real_time
 
     return clock["elapsed_seconds"], delta_seconds
 
@@ -45,7 +50,7 @@ def pass_time(player_data, seconds):
 
 
 def seconds_since_last_tick(player_data):
-    return time.time() - player_data["game_clock"]["last_real_time"]
+    return now() - player_data["game_clock"]["last_real_time"]
 
 
 def get_elapsed_seconds(player_data):

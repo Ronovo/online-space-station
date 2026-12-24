@@ -1,6 +1,18 @@
 import pytest
 
-from helpers import buttons, crew, give, in_room, labels, last_message, notes, open_station, panel, reports
+from helpers import (
+    buttons,
+    change_job,
+    crew,
+    give,
+    in_room,
+    labels,
+    last_message,
+    notes,
+    open_station,
+    panel,
+    reports,
+)
 from space_online.game.helper_methods.game_clock import format_elapsed
 from space_online.game.helper_methods.oxygen_helper import (
     LIFE_SUPPORT_DAMAGE_BEGIN_TITLE,
@@ -9,10 +21,10 @@ from space_online.game.helper_methods.oxygen_helper import (
 from space_online.game.helper_methods.station_air import AIR_LASTS_SECONDS
 from space_online.game.helper_methods.lighting_helper import clamp_lighting_for_battery
 from space_online.game.helper_methods.power_constants import BALANCED_SYSTEM_LEVELS, fault_system
+from space_online.game.helper_methods.station_power import POWER_MODE_LEVELS, repair_system
 from space_online.game.helper_methods.stores import STARTING_ORE
 from space_online.game.maps.donut import ENGINEERING_KEY
 from space_online.game.objects.items import get_item_definition
-from space_online.game.special_rooms.engineering import POWER_MODE_LEVELS, repair_system
 
 
 def in_engineering(department="Civilian", job="Staff Assistant"):
@@ -190,18 +202,6 @@ def test_an_unknown_power_mode_changes_nothing():
     assert (game.player_data["station_power"]["power_mode"], levels(game)) == ("balanced", BALANCED_SYSTEM_LEVELS)
 
 
-def test_the_panel_controls_check_clearance_even_with_the_panel_open():
-    game = in_engineering()
-    power = game.player_data["station_power"]
-    solar = power["solar_charging"]
-    game.open_panel("engineering_panel")
-    game.perform("panel.toggle_solar", {})
-    game.perform("panel.set_level", {"system": "life_support", "value": "0"})
-    game.perform("panel.set_power_mode", {"mode": "high"})
-    assert (power["solar_charging"], power["power_mode"], power["system_levels"]) == (
-        solar, "balanced", BALANCED_SYSTEM_LEVELS)
-
-
 def test_switching_life_support_off_announces_how_long_the_air_will_last():
     game = engineering_panel(in_engineering("Engineering", "Engineer"))
     game.perform("panel.set_level", {"system": "life_support", "value": "0"})
@@ -211,6 +211,15 @@ def test_switching_life_support_off_announces_how_long_the_air_will_last():
     assert reports(game) == [OXYGEN_DEPLETION_FOLLOWUP_TITLE]
     assert f"The air will last about {format_elapsed(AIR_LASTS_SECONDS)}" in last_message(game)[1]
     assert panel(game)["type"] == "engineering_panel"
+
+
+def test_the_announcement_stays_up_when_the_engineer_changes_job():
+    game = engineering_panel(in_engineering("Engineering", "Engineer"))
+    game.perform("panel.set_level", {"system": "life_support", "value": "0"})
+    change_job(game, "Bartender")
+    assert panel(game)["type"] == "oxygen_announcement"
+    game.perform("panel.acknowledge", {})
+    assert (reports(game), panel(game)) == ([OXYGEN_DEPLETION_FOLLOWUP_TITLE], None)
 
 
 def test_the_announcement_is_made_once():
@@ -286,10 +295,24 @@ def test_repairing_with_tools_brings_the_system_back_at_the_level_it_had(where):
     assert notes(game)[-1] == f"Repaired the Security Systems with the {name}."
 
 
-def test_only_faulted_systems_are_repaired_and_only_with_clearance():
-    game = give(faulted(in_engineering()), "repair_tool")
-    game.open_panel("engineering_panel")
-    game.perform("panel.repair", {"system": "security_systems"})
+@pytest.mark.parametrize("action, args", [
+    ("toggle_solar", {}),
+    ("set_level", {"system": "life_support", "value": "0"}),
+    ("set_power_mode", {"mode": "high"}),
+    ("repair", {"system": "security_systems"}),
+])
+def test_a_panel_left_open_stops_working_when_the_engineer_changes_job(action, args):
+    game = engineering_panel(give(faulted(in_engineering("Engineering", "Engineer")), "repair_tool"))
+    power = game.player_data["station_power"]
+    before = (power["solar_charging"], power["power_mode"], dict(power["system_levels"]), list(power["faults"]))
+    change_job(game, "Bartender")
+    game.perform(f"panel.{action}", args)
+    assert (power["solar_charging"], power["power_mode"], power["system_levels"], power["faults"]) == before
+    assert (game.ui["panels"], game._messages) == ([], [])
+
+
+def test_only_faulted_systems_are_repaired():
+    game = engineering_panel(give(faulted(in_engineering("Engineering", "Engineer")), "repair_tool"))
     game.perform("panel.repair", {"system": "life_support"})
     assert (game.player_data["station_power"]["faults"], game._messages) == (["security_systems"], [])
 

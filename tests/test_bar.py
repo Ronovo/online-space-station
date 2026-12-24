@@ -5,6 +5,7 @@ from helpers import (
     buttons,
     duty,
     duty_id,
+    fix_random,
     give_duty,
     in_room,
     labels,
@@ -38,7 +39,7 @@ def test_an_absent_bartender_can_be_called(monkeypatch):
                              ("Socialize", "room.socialize")]
     game.perform("room.show_menu", {})
     assert game.ui["panels"] == []
-    monkeypatch.setattr(npc_movement.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, npc_movement)
     game.perform("room.call_npc", {"job": "Bartender"})
     assert last_message(game) == ("Call Successful", f"{away['name']} answers the call and heads back to their post.")
     assert away["on_duty"]
@@ -48,7 +49,7 @@ def test_an_unanswered_call(monkeypatch):
     game = at_bar()
     away = bartender(game)
     away.update(on_duty=False, location={"x": 2, "y": 5})
-    monkeypatch.setattr(npc_movement.random, "random", lambda: 0.99)
+    fix_random(monkeypatch, npc_movement, roll=0.99)
     game.perform("room.call_npc", {"job": "Bartender"})
     assert last_message(game) == ("No Answer", f"{away['name']} doesn't answer. Maybe try calling again later.")
     assert not away["on_duty"]
@@ -178,7 +179,7 @@ def test_drinks_are_free_for_the_bartender():
 
 def test_socializing(monkeypatch):
     game = at_bar()
-    monkeypatch.setattr(bar.random, "choice", lambda options: options[2])
+    fix_random(monkeypatch, bar, pick=lambda options: options[2])
     game.perform("room.socialize", {})
     assert last_message(game) == ("Socializing", bar.CONVERSATIONS[2])
 

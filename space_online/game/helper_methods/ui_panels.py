@@ -5,7 +5,7 @@ overlays on the screen (only the top of the stack is visible) and choices are
 modal button prompts the player must answer.
 """
 
-import time
+from space_online.game.helper_methods import game_clock
 
 PANELS = {}
 PANEL_ACTIONS = {}
@@ -47,7 +47,7 @@ def set_feedback(state, text, color="cyan", seconds=3):
     state["feedback"] = {
         "text": text,
         "color": color,
-        "until": time.time() + seconds if seconds else None,
+        "until": game_clock.now() + seconds if seconds else None,
     }
 
 
@@ -56,7 +56,7 @@ def current_feedback(state):
     if not feedback:
         return None
     until = feedback.get("until")
-    if until is not None and time.time() >= until:
+    if until is not None and game_clock.now() >= until:
         state.pop("feedback", None)
         return None
     return feedback

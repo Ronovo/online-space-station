@@ -1,5 +1,3 @@
-import datetime
-
 from space_online.game.character_methods.character_creation import group_jobs_by_department
 from space_online.game.helper_methods.door_control import (
     can_control_door,
@@ -8,14 +6,8 @@ from space_online.game.helper_methods.door_control import (
 from space_online.game.helper_methods.atmos import tank_index
 from space_online.game.helper_methods.lighting_helper import lighting_style
 from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, HAZARDS, fix_hazard, room_hazard
-from space_online.game.helper_methods.health_bands import is_incapacitated
-from space_online.game.helper_methods.npc_movement import (
-    call_npc,
-    crew_named,
-    on_duty_npc_for_job,
-    player_holds_post,
-    post_holder,
-)
+from space_online.game.helper_methods.npc_movement import call_npc, crew_named
+from space_online.game.helper_methods.posts import ASLEEP, HAZARD, HURT, JAILED, holder_reason, post_status
 from space_online.game.helper_methods.power_constants import system_online
 from space_online.game.helper_methods.jail import (
     is_jailed,
@@ -45,16 +37,6 @@ from space_online.game.objects.items import (
 def lighting_chrome(player_data, place="room"):
     """The style dict for a room or hallway at the station's current lighting."""
     return lighting_style(player_data["station_power"]["system_levels"]["hallway_lighting"], place=place)
-
-
-MAX_NOTES = 200
-
-
-def add_note(player_data, text):
-    """Append a timestamped note, dropping the oldest once there are MAX_NOTES."""
-    notes = player_data["notes"]
-    notes.append({"timestamp": datetime.datetime.now().isoformat(), "text": text})
-    del notes[:-MAX_NOTES]
 
 
 def button(label, action, **args):
@@ -98,24 +80,30 @@ def incapacitated_text(member):
     return f"{member['name']} is too badly hurt to work and needs a doctor."
 
 
+# The title of the alert that answers a call to a post holder who can't come, by why they can't.
+UNCALLABLE_TITLES = {JAILED: "In Jail", HURT: "Hurt", ASLEEP: "Asleep"}
+
+
 def available_npc(game, job_name, room_key):
     """The NPC posted as job_name in room_key if they are at their post and able to work (never a post the player
     holds), or None. A hazard in the room clears them out of it."""
-    if player_holds_post(game.player_data, job_name, room_key) or room_hazard(game.player_data, room_key):
-        return None
-    return on_duty_npc_for_job(game.station_crew, job_name, room_key)
+    status = post_status(game, job_name, room_key)
+    return status.holder if status.reason is None else None
 
 
 def unavailable_text(game, npc, job_name, room_key):
-    """Why npc, posted as job_name in room_key, can't work there: jailed, too hurt, or cleared out by a hazard. None
-    when nothing but being away from the post keeps them."""
-    if is_jailed(npc):
+    """Why npc, posted as job_name in room_key, can't work there: jailed, too hurt, cleared out by a hazard, or asleep
+    at the post. None when nothing but being away from the post keeps them."""
+    reason = holder_reason(game.player_data, npc)
+    if reason == JAILED:
         return jailed_away_text(npc, get_elapsed_seconds(game.player_data))
-    if is_incapacitated(npc):
+    if reason == HURT:
         return incapacitated_text(npc)
-    hazard = room_hazard(game.player_data, room_key)
-    if hazard:
+    if reason == HAZARD:
+        hazard = room_hazard(game.player_data, room_key)
         return f"The {job_name} has cleared out until the {HAZARDS[hazard]['name']} is dealt with."
+    if reason == ASLEEP:
+        return f"{npc['name']} is asleep at their post."
     return None
 
 
@@ -128,24 +116,22 @@ def npc_contact_widgets(game, job_name, room_key, *, talk_label=None, talk_actio
     - If that NPC is too badly hurt to work, say so.
     - If a hazard has cleared the room, say so.
     - If that NPC is off duty, show a status line plus a "Call {name}" button.
+    - If that NPC is asleep at the post, say so.
     """
-    if player_holds_post(game.player_data, job_name, room_key):
+    holder, reason, _ = post_status(game, job_name, room_key)
+    if holder is None:
         return []
 
-    if available_npc(game, job_name, room_key) is not None:
+    if reason is None:
         return [button(talk_label, f"room.{talk_action}")] if talk_label else []
 
-    away_npc = post_holder(game.station_crew, job_name, room_key)
-    if away_npc is None:
-        return []
-
-    reason = unavailable_text(game, away_npc, job_name, room_key)
-    if reason:
-        return [text_line(reason, color="orange", style="status")]
+    unavailable = unavailable_text(game, holder, job_name, room_key)
+    if unavailable:
+        return [text_line(unavailable, color="orange", style="status")]
 
     return [
         text_line(absent_flavor or f"The {job_name} is away from their post.", color="lightgray", style="status"),
-        button(f"Call {away_npc.get('name', job_name)}", "room.call_npc", job=job_name),
+        button(f"Call {holder.get('name', job_name)}", "room.call_npc", job=job_name),
     ]
 
 
@@ -163,9 +149,12 @@ class RoomBase:
         method = getattr(self, name, None)
         if not callable(method) or not getattr(method, "room_action", False):
             return
-        if method.station_mode and not self.station_allowed(method.station_mode):
-            return
-        method(**args)
+        gate = None
+        if method.station_mode:
+            if not self.station_allowed(method.station_mode):
+                return
+            gate = {"room": self.game.location_key(), "station": method.station_mode}
+        self.game.run_gated(gate, lambda: method(**args))
 
 
 class SpecialRoomBase(RoomBase):
@@ -178,9 +167,6 @@ class SpecialRoomBase(RoomBase):
     STATION_ENTRIES = ()
     # The posts whose NPCs this room's contact sections can call back: {job: room key of the post}.
     CONTACT_POSTS = {}
-
-    def add_note(self, text):
-        self.game.add_note(text)
 
     def can_control(self):
         return can_control_door(self.player_data, self.DOOR_KEY)
@@ -287,25 +273,22 @@ class SpecialRoomBase(RoomBase):
     @room_action
     def call_npc(self, job):
         room_key = self.CONTACT_POSTS.get(job)
-        if room_key is None or player_holds_post(self.player_data, job, room_key):
+        if room_key is None:
             return
-        away_npc = post_holder(self.station_crew, job, room_key)
-        if away_npc is None:
+        holder, reason, _ = post_status(self.game, job, room_key)
+        if holder is None:
             return
 
-        if is_jailed(away_npc):
-            self.game.alert("In Jail", jailed_away_text(away_npc, get_elapsed_seconds(self.player_data)))
-            return
-        if is_incapacitated(away_npc):
-            self.game.alert("Hurt", incapacitated_text(away_npc))
+        if reason in UNCALLABLE_TITLES:
+            self.game.alert(UNCALLABLE_TITLES[reason], unavailable_text(self.game, holder, job, room_key))
             return
         if no_signal(self.game):
             return
 
-        success, message = call_npc(away_npc)
+        success, message = call_npc(holder)
         self.game.alert("Call Successful" if success else "No Answer", message)
         if success:
-            offer_player_arrest_choice(self.game, away_npc, place="call")
+            offer_player_arrest_choice(self.game, holder, place="call")
 
     @room_action
     def complete_duty(self, duty_id):
@@ -349,8 +332,8 @@ def send_to_stores(game, store, where, nothing):
     if not sent:
         game.alert("Station Stores", nothing + kept_line)
         return
-    game.add_note(f"Sent {_listed(sent)} to {where}.{kept_line}")
-    game.alert("Station Stores", f"You send {_listed(sent)} to {where}.{kept_line}")
+    game.alert("Station Stores", f"You send {_listed(sent)} to {where}.{kept_line}",
+               note=f"Sent {_listed(sent)} to {where}.{kept_line}")
 
 
 def _listed(counts):
@@ -370,8 +353,8 @@ def issue_gear(game, item_ids, title, source, kit):
     for item_id in missing:
         add_to_inventory(game.player_data, get_item_definition(item_id))
     names = " and ".join(get_item_definition(item_id)["name"] for item_id in missing)
-    game.add_note(f"Took the {names} from {source}.")
-    game.alert(title, f"You take the {names} from {source}. Equip them from Hands to use them.")
+    game.alert(title, f"You take the {names} from {source}. Equip them from Hands to use them.",
+               note=f"Took the {names} from {source}.")
 
 
 def sell_item(game, item_id, price, seller):
@@ -386,23 +369,38 @@ def sell_item(game, item_id, price, seller):
     return True
 
 
-def register_stand(panel_type, title, intro, prices, seller):
-    """A stand where a crew member sells items for the credits in prices ({item id: price})."""
+def register_stand(panel_type, title, intro, prices, seller, stock=None):
+    """A stand where a crew member sells items for the credits in prices ({item id: price}).
+
+    stock, for a stand that can run out, is fn(game) -> {item id: how many are left}. A sale takes one off, and
+    nothing sells at 0.
+    """
+    def stock_left(game):
+        return stock(game) if stock else {}
+
     @register_panel(panel_type, title, template="stand")
     def stand_panel(game, state):
+        left = stock_left(game)
         return {
             "title": title,
             "intro": intro,
             "credits": game.player_data["credits"],
-            "goods": [{"id": item_id, "name": get_item_definition(item_id)["name"], "price": price}
+            "goods": [{"id": item_id, "name": get_item_definition(item_id)["name"], "price": price,
+                       **({"stock": left[item_id]} if item_id in left else {})}
                       for item_id, price in prices.items()],
         }
 
     @panel_action(panel_type, "buy")
     def buy(game, state, args):
         item_id = args["item_id"]
-        if item_id in prices:
-            sell_item(game, item_id, prices[item_id], seller)
+        if item_id not in prices:
+            return
+        left = stock_left(game)
+        if item_id in left and left[item_id] <= 0:
+            game.alert("Out of Stock", f"{get_item_definition(item_id)['name']} is sold out at {seller}.")
+            return
+        if sell_item(game, item_id, prices[item_id], seller) and item_id in left:
+            left[item_id] -= 1
 
 
 @register_panel("crew_manifest", "Crew Manifest")
@@ -419,7 +417,7 @@ def crew_manifest_panel(game, state):
             tags = (
                 (" (YOU)" if is_player else "")
                 + (" [WANTED]" if crew_member.get("warrant", False) else "")
-                + (" [JAILED]" if crew_member.get("in_jail", False) else "")
+                + (" [JAILED]" if is_jailed(crew_member) else "")
             )
             members.append({"text": f"- {job}: {crew_member.get('name')}{tags}", "is_player": is_player})
         departments.append({"name": dept_name.upper(), "members": members})

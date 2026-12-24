@@ -115,7 +115,7 @@ def happen(monkeypatch, game, title, pick=lambda options: options[0], randint=la
 
 def test_most_steps_have_no_event(monkeypatch):
     game = new_game()
-    monkeypatch.setattr(random_events.random, "random", lambda: random_events.HALLWAY_EVENT_CHANCE)
+    fix_random(monkeypatch, random_events, roll=random_events.HALLWAY_EVENT_CHANCE)
     random_events.maybe_trigger_hallway_event(game)
     assert drain(game) == []
 

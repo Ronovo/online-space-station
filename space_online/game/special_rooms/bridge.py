@@ -2,7 +2,7 @@ import random
 
 from space_online.game.character_methods.character_creation import JOBS, REQUESTABLE_JOBS, UNIQUE_JOBS
 from space_online.game.helper_methods.errands import duty_by_id, leave_duties_behind, record_duty_done, with_article
-from space_online.game.helper_methods.jail import set_warrant
+from space_online.game.helper_methods.jail import is_jailed, set_warrant
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
 from space_online.game.helper_methods.npc_movement import (
     JOB_POSTS,
@@ -37,7 +37,7 @@ from space_online.game.helper_methods.rounds import (
     shuttle_recall_blocked,
 )
 from space_online.game.maps.donut import BRIDGE_KEY, DEPARTURES_KEY, LOCKABLE_ROOM_KEYS, ROOMS, SECURITY_KEY
-from space_online.game.special_rooms.engineering import apply_power_mode, set_system_level
+from space_online.game.helper_methods.station_power import apply_power_mode, set_system_level, switch_solar
 
 # Giving away one of the UNIQUE_JOBS moves its holder to this job.
 RELIEVED_JOB = "Staff Assistant"
@@ -225,7 +225,7 @@ class Bridge(SpecialRoomBase):
     @room_action(station="captain_station")
     def security_alerts(self):
         wanted = [member.get("name", "Unknown") for member in [self.player_data] + self.game.station_crew
-                  if member.get("warrant") and not member.get("in_jail")]
+                  if member.get("warrant") and not is_jailed(member)]
         self.game.alert("Security Alerts",
                         f"Wanted crew at large: {', '.join(wanted)}." if wanted else "No security alerts reported.")
 
@@ -254,7 +254,7 @@ def _lock_down(game, door_key):
 
 def _warrant_for(game, suspect):
     npc = crew_named(game.station_crew, suspect)
-    if npc is None or npc.get("warrant") or npc.get("in_jail"):
+    if npc is None or npc.get("warrant") or is_jailed(npc):
         return f"{suspect} is no longer a suspect."
     set_warrant(npc, "Suspected smuggling")
     return f"A warrant has been issued for {suspect}."
@@ -297,8 +297,7 @@ def approve_command_request(game, duty):
     else:
         result = _warrant_for(game, duty["suspect"])
     record_duty_done(game.player_data)
-    game.add_note(f"Approved: {text} {result}")
-    game.alert("Command Request", f"Approved. {result}")
+    game.alert("Command Request", f"Approved. {result}", note=f"Approved: {text} {result}")
 
 
 def deny_command_request(game, duty):
@@ -306,8 +305,7 @@ def deny_command_request(game, duty):
     game.player_data["duties"].remove(duty)
     text = duty["text"]
     record_duty_done(game.player_data)
-    game.add_note(f"Denied: {text}")
-    game.alert("Command Request", f"Denied. {text}")
+    game.alert("Command Request", f"Denied. {text}", note=f"Denied: {text}")
 
 
 def _grant_job(game, member, job):
@@ -325,13 +323,7 @@ def _grant_job(game, member, job):
 
 def _activate_solar_for_engineer(game, job):
     """Assigning an Engineer turns the solar array on. Returns True if it changed."""
-    if job != "Engineer":
-        return False
-    power = game.player_data["station_power"]
-    if power.get("solar_charging"):
-        return False
-    power["solar_charging"] = True
-    return True
+    return job == "Engineer" and switch_solar(game.player_data["station_power"], True)
 
 
 def apply_access_request_job(game, job, confirmed=False):
@@ -655,7 +647,7 @@ def assign_role(game, crew_name, job):
     state = game.top_panel()
     state["result_color"] = "lightgreen"
     feedback = f"Assigned {member['name']} as {job}."
-    if member.get("in_jail"):
+    if is_jailed(member):
         feedback += " They take up the post when released."
     if solar_activated:
         feedback += " Solar arrays are now active."

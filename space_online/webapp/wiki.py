@@ -37,6 +37,7 @@ from space_online.game.helper_methods import (
     random_events,
     rounds,
     station_air,
+    station_power,
     stock_market,
     stores,
 )
@@ -54,7 +55,6 @@ from space_online.game.objects.items import ALOE_BURN_RELIEF, DEFAULT_LOCKER_ITE
 from space_online.game.special_rooms.engineering import (
     FABRICATABLE_ITEM_IDS,
     FABRICATION_ORE,
-    POWER_MODE_LEVELS,
     POWER_MODES,
 )
 from space_online.game.special_rooms.med_bay import COST_MULTIPLIERS
@@ -188,7 +188,7 @@ def _facts():
         "power_modes": [label for label, _ in POWER_MODES],
         "faultable": [power_constants.system_name(key) for key in power_constants.FAULTABLE_SYSTEMS],
         "power": power_constants,
-        "mode_draws": [(label, power_constants.calculate_discharge(POWER_MODE_LEVELS[mode], 60))
+        "mode_draws": [(label, power_constants.calculate_discharge(station_power.POWER_MODE_LEVELS[mode], 60))
                        for label, mode in POWER_MODES],
         "engine": engine,
         "engine_burns": _engine_burns(),

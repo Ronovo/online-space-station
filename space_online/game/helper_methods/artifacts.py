@@ -139,20 +139,18 @@ def use_artifact(game, artifact):
     if details["kind"] == "power_cell":
         power = player_data["station_power"]
         power["battery_level"] = min(100, power["battery_level"] + POWER_CELL_CHARGE)
-        game.add_note(f"Emptied a {name} into the station battery.")
         game.alert(name, f"The cell empties into the station battery and crumbles. Battery: "
-                         f"{power['battery_level']:.0f}%.")
+                         f"{power['battery_level']:.0f}%.",
+                   note=f"Emptied a {name} into the station battery.")
         return True
     if details["kind"] == "healer":
         for limb in LIMBS:
             change_limb(player_data, limb, HEALER_MEND)
         details["ready_at"] = elapsed + HEALER_RECHARGE_SECONDS
-        game.add_note(f"Used the {name}.")
-        game.alert(name, f"Green light washes over you. Every limb mends by {HEALER_MEND}%.")
+        game.alert(name, f"Green light washes over you. Every limb mends by {HEALER_MEND}%.", note=f"Used the {name}.")
         return False
     details["ready_at"] = elapsed + WARPER_RECHARGE_SECONDS
     player_data["location"] = pick_random_hallway_location()
     game.reset_view()
-    game.add_note(f"Used the {name}.")
-    game.alert(name, "The station folds around you, and you are standing somewhere else.")
+    game.alert(name, "The station folds around you, and you are standing somewhere else.", note=f"Used the {name}.")
     return False

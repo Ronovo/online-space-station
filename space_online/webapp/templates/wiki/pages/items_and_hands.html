@@ -26,6 +26,17 @@
   You breathe from a Gas Tank only while it is in a hand with its valve open.
   Unequipping puts the item back in your inventory.
 </p>
+<p>
+  Some held items have buttons of their own beside <b>Unequip</b>, in the hand rows at the top of your inventory:
+</p>
+<ul>
+  <li>A Carton of Cigarettes has <b>Open</b>. Once it is open, <b>Take Cigarette</b> puts one in your other hand,
+    which has to be empty. An empty carton is still an item, to put away or drop.</li>
+  <li>A Lighter has <b>Turn On</b> and <b>Turn Off</b>.</li>
+  <li>A Cigarette has <b>Light</b>, which needs a lit Lighter in your other hand. A lit Cigarette has <b>Smoke</b>,
+    which uses it up, and <b>Put Out</b>.</li>
+  <li>A lit Lighter or Cigarette can't be unequipped. Turn the Lighter off, or put the Cigarette out, first.</li>
+</ul>
 
 <h2>Your storage locker</h2>
 <p>
@@ -56,6 +67,8 @@
   <li>The Botany vending machine and the Botanist's produce stand sell seeds, supplies and produce. See
     {{ w.link("Botany") }}.</li>
   <li>The Bar sells drinks and the Kitchen sells food. See {{ w.link("Bar") }} and {{ w.link("Kitchen") }}.</li>
+  <li>The vending machine in Departures sells Cartons of Cigarettes and Lighters. What it holds has to last the
+    whole shift.</li>
   <li>Hallway supply crates and vending machines sometimes hand out items.</li>
 </ul>
 {% endblock %}

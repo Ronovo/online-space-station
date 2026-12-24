@@ -2,20 +2,22 @@ from space_online.game.objects.items import add_to_inventory, carried_or_held, g
 from space_online.game.helper_methods.power_constants import (
     BALANCED_SYSTEM_LEVELS,
     BATTERY_BAND_COLORS,
-    LOW_POWER_SYSTEM_LEVELS,
     SYSTEM_NAMES,
     SYSTEM_POWER_RATES,
     battery_band,
     system_name,
 )
 from space_online.game.helper_methods.oxygen_helper import (
-    LIFE_SUPPORT_DAMAGE_BEGIN_TITLE,
-    LIFE_SUPPORT_DAMAGE_BEGIN_MESSAGE,
-    OXYGEN_DEPLETION_ANNOUNCEMENT_TEXT,
     OXYGEN_DEPLETION_MODAL_BODY,
     OXYGEN_DEPLETION_FOLLOWUP_TITLE,
     OXYGEN_DEPLETION_FOLLOWUP_MESSAGE,
-    life_support_entering_damage_range,
+)
+from space_online.game.helper_methods.station_power import (
+    POWER_MODE_LEVELS,
+    apply_power_mode,
+    repair_system,
+    set_system_level,
+    switch_solar,
 )
 from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.atmos import connect, move_canister, port_canister
@@ -44,7 +46,6 @@ from space_online.game.special_rooms.shared import (
     room_action,
     text_line,
 )
-from space_online.game.helper_methods.door_control import can_control_door
 from space_online.game.maps.donut import ENGINEERING_KEY
 from space_online.game.objects.gases import CANISTER
 from space_online.game.objects.weapons import FABRICATOR_WEAPON_IDS
@@ -76,13 +77,6 @@ POWER_MODES = (
     ("Power Saving (Limited Functionality)", "low"),
     ("Emergency Only (Critical Systems)", "emergency"),
 )
-
-POWER_MODE_LEVELS = {
-    "balanced": BALANCED_SYSTEM_LEVELS,
-    "high": {"life_support": 10, "hallway_lighting": 10, "security_systems": 10, "communication_array": 10},
-    "low": LOW_POWER_SYSTEM_LEVELS,
-    "emergency": {"life_support": 10, "hallway_lighting": 1, "security_systems": 3, "communication_array": 1},
-}
 
 # Either of these, carried or held, repairs a faulted system.
 REPAIR_TOOL_IDS = ("basic_tools", "repair_tool")
@@ -138,11 +132,6 @@ class Engineering(SpecialRoomBase):
     @room_action(station="engineering_station")
     def access_combustion_engine(self):
         self.game.open_panel("combustion_engine")
-
-
-def has_engineering_access(player_data):
-    """True if the player may use engineering panel controls: the same people who can work its door."""
-    return can_control_door(player_data, ENGINEERING_KEY)
 
 
 def _fabricator_items(category):
@@ -251,10 +240,8 @@ def engineering_panel(game, state):
 
 @panel_action("engineering_panel")
 def toggle_solar(game, state, args):
-    if not has_engineering_access(game.player_data):
-        return
     power = game.player_data["station_power"]
-    power["solar_charging"] = not power["solar_charging"]
+    switch_solar(power, not power["solar_charging"])
     game.alert(
         "Solar Control",
         "Solar arrays activated. Batteries now charging from solar power."
@@ -263,27 +250,8 @@ def toggle_solar(game, state, args):
     )
 
 
-def set_system_level(game, system_key, value):
-    """Set a system's power level and apply life-support side effects."""
-    levels = game.player_data["station_power"]["system_levels"]
-    previous_value = levels.get(system_key, 10)
-    levels[system_key] = value
-
-    if system_key == "life_support":
-        if value == 0:
-            if previous_value > 0:
-                announce_oxygen_depletion(game)
-            return
-        game.player_data.pop("announcements", None)
-        game.ui["announcement_active"] = False
-        if life_support_entering_damage_range(previous_value, value):
-            game.alert(LIFE_SUPPORT_DAMAGE_BEGIN_TITLE, LIFE_SUPPORT_DAMAGE_BEGIN_MESSAGE, kind="warning")
-
-
 @panel_action("engineering_panel")
 def set_level(game, state, args):
-    if not has_engineering_access(game.player_data):
-        return
     system_key = args["system"]
     value = int(args["value"])
     if system_key not in SYSTEM_POWER_RATES or not 0 <= value <= 10:
@@ -309,31 +277,15 @@ def set_level(game, state, args):
 @panel_action("engineering_panel")
 def set_power_mode(game, state, args):
     mode = args["mode"]
-    if has_engineering_access(game.player_data) and mode in POWER_MODE_LEVELS:
+    if mode in POWER_MODE_LEVELS:
         apply_power_mode(game, mode)
-
-
-def apply_power_mode(game, mode):
-    """Switch to a power mode, setting every system that isn't faulted to the mode's level. Returns a line such as
-    "Life Support 0 to 7" for each level that changed. The lighting follows the mode from here on, so an
-    antagonist's dim is no longer the Engineer's to undo."""
-    power = game.player_data["station_power"]
-    power.update(power_mode=mode, dimmed_from=None)
-    changed = []
-    for system_key, value in POWER_MODE_LEVELS[mode].items():
-        dead = system_key == "life_support" and power["battery_level"] <= 0
-        before = power["system_levels"][system_key]
-        if system_key not in power["faults"] and not dead and before != value:
-            set_system_level(game, system_key, value)
-            changed.append(f"{system_name(system_key)} {before} to {value}")
-    return changed
 
 
 @panel_action("engineering_panel")
 def repair(game, state, args):
     power = game.player_data["station_power"]
     system_key = args["system"]
-    if has_engineering_access(game.player_data) and system_key in power["faults"]:
+    if system_key in power["faults"]:
         repair_with_tools(game, system_name(system_key), lambda: repair_system(game, system_key), "It is back online.")
 
 
@@ -346,28 +298,8 @@ def repair_with_tools(game, name, fix, result):
         return
     fix()
     record_duty_done(game.player_data)
-    game.add_note(f"Repaired the {name} with the {tool['name']}.")
-    game.alert("Repair", f"You repair the {name} with the {tool['name']}. {result}")
-
-
-def repair_system(game, system_key):
-    """Clear a system's fault and bring it back up to the level it had."""
-    power = game.player_data["station_power"]
-    power["faults"].remove(system_key)
-    set_system_level(game, system_key, power["fault_levels"].pop(system_key))
-
-
-def announce_oxygen_depletion(game):
-    """Announce oxygen depletion to all crew when life support is set to 0"""
-    if game.ui.get("announcement_active"):
-        return
-
-    game.player_data.setdefault("announcements", []).append({
-        "text": OXYGEN_DEPLETION_ANNOUNCEMENT_TEXT,
-        "type": "emergency",
-    })
-    game.ui["announcement_active"] = True
-    game.open_panel("oxygen_announcement")
+    game.alert("Repair", f"You repair the {name} with the {tool['name']}. {result}",
+               note=f"Repaired the {name} with the {tool['name']}.")
 
 
 @register_panel("oxygen_announcement", "STATION-WIDE EMERGENCY ANNOUNCEMENT")
@@ -411,11 +343,10 @@ def combustion_engine_panel(game, state):
 
 
 def _engine_panel_action(handler):
-    """A Combustion Engine panel action, for players with Engineering access, given the engine."""
+    """A Combustion Engine panel action, given the engine."""
     @panel_action("combustion_engine", handler.__name__)
     def action(game, state, args):
-        if has_engineering_access(game.player_data):
-            handler(game, state, args, game.player_data["engine"])
+        handler(game, state, args, game.player_data["engine"])
     return action
 
 

@@ -292,6 +292,20 @@ def test_the_lobby_lists_the_unlocked_jobs_then_folds_the_locked_ones_under_them
     assert "locked jobs" not in client.get("/").data.decode()
 
 
+def test_the_lobby_folds_how_to_unlock_jobs_under_the_ladder(client):
+    start_career(client)
+    lobby = " ".join(client.get("/").data.decode().split())
+    start = lobby.index("<details> <summary>How to unlock jobs</summary>")
+    how = lobby[start:lobby.index("</details>", start)]
+    assert lobby.index("locked jobs</summary>") < start < lobby.index("Start Shift")
+    assert ("Completing a shift in a job you have already unlocked lets you unlock another job. If you end the shift "
+            "in a different job, by asking for it at the Head of Personnel's Access Control, you unlock that job "
+            "when the shift ends. </p>") in how
+    assert "<li>Unlock Head of Personnel: unlock every job below it.</li>" in how
+    assert "<li>Unlock Captain: play a shift as Head of Personnel.</li>" in how
+    assert "End a shift holding a job" not in lobby and "Every job except" not in lobby
+
+
 def test_a_career_shift_takes_an_unlocked_job_and_cannot_be_abandoned(client, app):
     start_career(client)
     assert start_round(client, job="Doctor", mode="career").headers["Location"] == "/"

@@ -135,7 +135,7 @@ def test_a_shift_has_a_holder_for_every_post_two_assistants_and_a_few_extras_who
 
 
 def test_a_head_of_personnel_gets_a_captain_and_assistants_to_hand_the_jobs_to(monkeypatch):
-    monkeypatch.setattr(character_creation.random, "randint", lambda low, high: high)
+    fix_random(monkeypatch, character_creation)
     captain, *crew_list = new_game("Administration", "Head of Personnel", extras=True).station_crew
     assert [npc["job"] for npc in crew_list] == ["Staff Assistant"] * (len(POSTS) - 2 + 2 + EXTRA_CREW_RANGE[1])
     assert (captain["job"], captain["post_key"], captain["on_duty"], captain["location"]) == (
@@ -295,6 +295,14 @@ def test_calling_crew_back_to_their_post(monkeypatch):
     assert call_npc(doctor) == (True, f"{doctor['name']} answers the call and heads back to their post.")
     assert (doctor["on_duty"], doctor["location"], doctor["npc_goal"], doctor["stroll_remaining"]) == (
         True, location_from_key(MEDBAY_KEY), None, 0)
+
+
+def test_sleeping_crew_never_answer_a_call(monkeypatch):
+    doctor = crew(new_game(), "Doctor")
+    doctor.update(on_duty=False, asleep=True)
+    dice(monkeypatch, 0.0)
+    assert call_npc(doctor) == (False, f"{doctor['name']} doesn't answer. Maybe try calling again later.")
+    assert not doctor["on_duty"]
 
 
 def test_a_new_job_moves_crew_to_its_post_or_sets_them_wandering(monkeypatch):

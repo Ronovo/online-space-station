@@ -6,6 +6,7 @@ from helpers import (
     at,
     buttons,
     crew,
+    fix_random,
     give_duty,
     in_room,
     labels,
@@ -217,7 +218,7 @@ def test_harvesting_empty_dead_or_other_rows_does_nothing():
 
 
 def test_buffs_show_on_the_card_and_plentiful_harvest_triples_the_crop(monkeypatch):
-    monkeypatch.setattr(botany.random, "random", lambda: MUTATION_CHANCE)
+    fix_random(monkeypatch, botany, roll=MUTATION_CHANCE)
     game = in_botany("Civilian", "Botanist")
     planter(game).update(planted(watered=True))
     row(game)
@@ -240,7 +241,7 @@ def test_buffs_show_on_the_card_and_plentiful_harvest_triples_the_crop(monkeypat
 
 
 def test_the_ooze_can_turn_any_plants_harvest_into_its_mutant(monkeypatch):
-    monkeypatch.setattr(botany.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, botany)
     plain = get_item_definition("tomato_seeds")["attributes"]["produces"]
     mutant = get_item_definition(MUTANT_OF[plain])
     game = in_botany("Civilian", "Botanist")
@@ -255,7 +256,7 @@ def test_the_ooze_can_turn_any_plants_harvest_into_its_mutant(monkeypatch):
 
 
 def test_a_plant_without_the_ooze_never_mutates(monkeypatch):
-    monkeypatch.setattr(botany.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, botany)
     game = in_botany("Civilian", "Botanist")
     ripe(game)
     row(game)

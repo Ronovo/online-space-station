@@ -2,14 +2,14 @@ import time
 
 import pytest
 
-from helpers import crew, drain, fix_random, new_game, reports, tick_after
+from helpers import change_job, crew, drain, fix_random, in_room, new_game, notes, open_station, reports, tick_after
 from space_online.game import main
 from space_online.game.helper_methods import game_clock, jail, player_movement, ui_panels
 from space_online.game.helper_methods.rounds import CAREER
 from space_online.game.helper_methods.oxygen_helper import OXYGEN_DEATH_TITLE, POST_DEATH_OXYGEN
 from space_online.game.helper_methods.power_constants import LOW_POWER_ALERT, POWER_OUTAGE_ALERT
+from space_online.game.helper_methods.station_power import POWER_MODE_LEVELS, tick_power
 from space_online.game.maps.donut import BAR_KEY, QUARTERS_KEY, QUARTERS_LOCATION, SECURITY_KEY
-from space_online.game.special_rooms.engineering import POWER_MODE_LEVELS
 
 QUIET_TILE = {"x": 2, "y": 5}
 
@@ -210,6 +210,72 @@ def test_a_panel_with_nothing_left_to_show_closes_itself(monkeypatch):
     assert [panel["type"] for panel in game.ui["panels"]] == ["character_sheet"]
 
 
+def with_broken_panel(monkeypatch, error):
+    """A game with a panel that raises error when drawn, open over the character sheet."""
+    def broken(game, state):
+        raise error("cannot draw this")
+
+    monkeypatch.setitem(ui_panels.PANELS, "broken", {"title": "Broken", "context": broken})
+    game = new_game()
+    game.open_panel("character_sheet")
+    game.open_panel("broken")
+    drain(game)
+    return game
+
+
+@pytest.mark.parametrize("error", [KeyError, TypeError, ValueError, IndexError])
+def test_a_panel_that_cannot_be_drawn_closes_and_says_so_in_the_same_view(monkeypatch, caplog, error):
+    game = with_broken_panel(monkeypatch, error)
+    view = game.view()
+    line = {"title": "Error", "message": "That screen could not be shown.", "kind": "error"}
+    assert (view["panel"]["type"], [panel["type"] for panel in game.ui["panels"]]) == (
+        "character_sheet", ["character_sheet"])
+    assert (drain(game), view["log"][0]["text"]) == ([line], line["message"])
+    assert "Panel 'broken' could not be shown" in caplog.text
+
+
+def test_a_panel_that_breaks_any_other_way_is_not_hidden(monkeypatch):
+    game = with_broken_panel(monkeypatch, RuntimeError)
+    with pytest.raises(RuntimeError):
+        game.view()
+    assert [panel["type"] for panel in game.ui["panels"]] == ["character_sheet", "broken"]
+
+
+def at_the_jail_console(**game_options):
+    """A Security Guard with the jail panel open through the Security Station."""
+    return open_station(in_room(SECURITY_KEY, "Security", "Security Guard", **game_options), "security_station",
+                        "view_jail")
+
+
+def test_a_station_panel_closes_once_the_player_is_somewhere_else():
+    game = at_the_jail_console()
+    assert game.view()["panel"]["type"] == "jail"
+    game.player_data["location"] = dict(QUIET_TILE)
+    assert (game.view()["panel"], game.ui["panels"]) == (None, [])
+
+
+def test_the_pda_opened_over_a_station_panel_does_not_close_with_it():
+    game = at_the_jail_console(pda="left")
+    game.perform("game.pda", {})
+    change_job(game, "Bartender")
+    assert game.view()["panel"]["type"] == "pda"
+    game.perform("game.close_panel", {})
+    assert game.view()["panel"] is None
+
+
+def test_a_panel_opened_by_a_station_action_that_then_fails_is_still_the_stations(monkeypatch):
+    def open_then_fail(game, state, args):
+        game.open_panel("character_sheet")
+        raise KeyError("broken")
+
+    monkeypatch.setitem(ui_panels.PANEL_ACTIONS, ("jail", "open_then_fail"), open_then_fail)
+    game = at_the_jail_console()
+    game.perform("panel.open_then_fail", {})
+    assert game.view()["panel"]["type"] == "character_sheet"
+    change_job(game, "Bartender")
+    assert game.view()["panel"] is None
+
+
 def test_replacing_and_closing_panels():
     game = new_game()
     game.replace_panel("notes")
@@ -242,6 +308,17 @@ def test_the_station_log_keeps_only_its_newest_lines():
         game.alert("Line", str(number))
     log = game.player_data["log"]
     assert (len(log), log[0]["text"], log[-1]["text"]) == (main.MAX_LOG_LINES, "5", str(main.MAX_LOG_LINES + 4))
+
+
+@pytest.mark.parametrize("note, noted", [
+    ({}, []),
+    ({"note": True}, ["Locked."]),
+    ({"note": "Found the door locked."}, ["Found the door locked."]),
+])
+def test_a_log_line_leaves_a_note_only_when_asked_in_its_own_words_or_others(note, noted):
+    game = new_game()
+    game.alert("Door", "Locked.", **note)
+    assert (drain(game), notes(game)) == ([{"title": "Door", "message": "Locked.", "kind": "info"}], noted)
 
 
 def test_the_status_bar_shows_the_players_health():
@@ -304,7 +381,7 @@ def test_running_the_battery_flat_is_an_outage():
     assert reports(game) == ["Power Outage"]
     assert message_texts(game)[0] == POWER_OUTAGE_ALERT
     assert game.player_data["notes"][-1]["text"].startswith("CRITICAL: Station suffered complete power failure")
-    game._tick_power(600)
+    tick_power(game, 600)
     assert reports(game).count("Power Outage") == 1
 
 
@@ -426,7 +503,7 @@ def meet(game, npc):
 
 
 def never_refuse(monkeypatch):
-    monkeypatch.setattr(jail.random, "random", lambda: 0.99)
+    fix_random(monkeypatch, jail, roll=0.99)
 
 
 def test_someone_passing_in_the_hall_is_mentioned():

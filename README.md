@@ -13,14 +13,14 @@ accounts, where each account owns one career whose progress is saved on the serv
 - **Station Log**: Everything the game tells you goes into a log beside the screen, so nothing stops play. Getting hurt flashes the screen red and drops the health shown in the status bar. A box only appears for a question the game needs answered
 - **Departments that need each other**: The Miner's ore feeds the fabricator, the Botanist's produce feeds the stove, and the Scientist's remedies stock MedBay. NPC crew do that work on their own; a player who holds the job has to
 - **Station Navigation**: Explore a donut-shaped ring of hallways, a science hallway and department rooms with random events
-- **Inventory System**: Carry items, store them in your quarters locker, hold them in your hands, and examine, read, use, eat, drink or drop them. A dropped item stays where it was dropped until someone picks it up
+- **Inventory System**: Carry items, store them in your quarters locker, hold them in your hands, and examine, read, use, eat, drink or drop them. A dropped item stays where it was dropped until someone picks it up. Some items work from the hand that holds them: open a carton of cigarettes, take one out with your free hand, light it from a lit lighter in the other hand, and smoke it
 - **Health System**: Track limb damage plus burns, poison, and oxygen; seek treatment in MedBay, or rest in bed. Hunger and thirst climb all shift and wear you down if you ignore them
 - **Crew Roster**: Start alongside procedurally staffed NPC crew: a holder for every post (a job in a room; the Scientist has one in each science lab), two Staff Assistants, and two or three extras in random jobs who roam. Posted crew stay at their posts and work, and a crew member who is too badly hurt stops until a Doctor treats them
 - **Persistent Progress**: Progress is saved to the server after every action. Deleting the career from the lobby erases it and any round in progress
 
 ## Player Guide
 
-The game has a wiki-style Player Guide at `/wiki/`, linked from the login and home pages and readable without logging
+The game has a wiki-style Player Guide at `/wiki/`, linked from the header of every page and readable without logging
 in. It has pages for the basics, each station system and each job, at `/wiki/<Page_Name>`, for example
 `/wiki/Staff_Assistant`. Prices, credits and other numbers on its pages are read from the game, so they stay current.
 The pages live in `space_online/webapp/templates/wiki/pages/`, and `space_online/webapp/wiki.py` lists them by section.
@@ -464,7 +464,7 @@ The station uses a hollow-square hallway ring with special rooms branching off i
   - Botany Lab
   - Mining Bay
   - Cargo Bay, next to the Mining Bay
-  - Departures, where the crew shuttle docks
+  - Departures, where the crew shuttle docks and a vending machine sells cartons of cigarettes and lighters
   - Atmospherics, Chemistry and the Research Lab, off the Science Hall
 
 ## Job Access Levels

@@ -1,9 +1,13 @@
+import copy
+
 import pytest
 
 from helpers import (
+    change_job,
     crew,
     ctx,
     feedback,
+    fix_random,
     give,
     html,
     in_room,
@@ -36,6 +40,7 @@ from space_online.game.helper_methods.engine import (
     tick_engine,
 )
 from space_online.game.helper_methods.pda import power_readout_panel, tick_pda_needs
+from space_online.game.helper_methods.station_power import tick_power
 from space_online.game.maps.donut import ATMOSPHERICS_KEY, ENGINEERING_KEY, location_from_key
 from space_online.game.objects.items import get_item_definition
 
@@ -205,11 +210,11 @@ def test_a_safe_hydrogen_burn_alone_holds_balanced_with_some_to_spare():
     assert (power["solar_charging"], power["power_mode"]) == (False, "balanced")
     for _ in range(180):
         tick_engine(game, 1)
-        game._tick_power(1)
+        tick_power(game, 1)
     before = power["battery_level"]
     for _ in range(60):
         tick_engine(game, 1)
-        game._tick_power(1)
+        tick_power(game, 1)
     assert 1.0 < engine_output(engine(game)) < 2.0
     assert power["battery_level"] - before == pytest.approx(engine_output(engine(game)) - 0.99, abs=0.05)
 
@@ -303,19 +308,18 @@ def test_a_line_being_drawn_from_waits_for_a_shut_down():
     assert engine(game)["canisters"][2]["port"] == "fuel"
 
 
-def test_controls_refuse_a_player_without_engineering_access():
-    game = new_game()
-    game.open_panel(ENGINE_PANEL)
-    before = engine(game)["settings"].copy()
-    engine(game)["coolant_fault"] = True
-    give(game, "repair_tool")
-    for action, args in (("ignite", {}), ("shut_down", {}), ("emergency_vent", {}), ("repair_coolant_line", {}),
-                         ("set_setting", {"setting": "injection", "value": 9}),
-                         ("set_port", {"index": 0, "port": ""}), ("send_to_atmospherics", {"index": 0})):
-        game.perform(f"panel.{action}", args)
-    assert engine(game)["running"] and engine(game)["coolant_fault"]
-    assert engine(game)["settings"] == before and engine(game)["canisters"][0]["port"] == "fuel"
-    assert game._messages == []
+@pytest.mark.parametrize("action, args", [
+    ("ignite", {}), ("shut_down", {}), ("emergency_vent", {}), ("repair_coolant_line", {}),
+    ("set_setting", {"setting": "injection", "value": 9}),
+    ("set_port", {"index": 0, "port": ""}), ("send_to_atmospherics", {"index": 0}),
+])
+def test_a_panel_left_open_stops_working_when_the_engineer_changes_job(action, args):
+    game = give(at_engine(), "repair_tool")
+    engine(game).update(running=True, coolant_fault=True)
+    before = copy.deepcopy(engine(game))
+    change_job(game, "Bartender")
+    game.perform(f"panel.{action}", args)
+    assert (engine(game), game.ui["panels"], game._messages) == (before, [], [])
 
 
 def test_visitors_cannot_open_the_engine_panel():
@@ -453,7 +457,7 @@ def test_the_engineers_pda_hears_about_chamber_damage():
 
 def test_sabotage_cuts_the_coolant_line_and_repair_coolant_line_fixes_it(monkeypatch, app):
     game = at_engine()
-    monkeypatch.setattr(antagonists.random, "choice", lambda options: COOLANT_LINE)
+    fix_random(monkeypatch, antagonists, pick=lambda options: COOLANT_LINE)
     assert ACTS["sabotage"](game, None) == ("Someone has cut the engine's coolant line.", "Engineering Bay")
     state = engine(game)
     state["running"] = True

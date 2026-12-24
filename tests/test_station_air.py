@@ -12,6 +12,7 @@ from helpers import (
     ctx,
     feedback,
     fill_air,
+    fix_random,
     give_tank,
     html,
     messages,
@@ -607,7 +608,7 @@ def test_the_traitor_can_contaminate_the_reservoir_and_it_counts_as_sabotage():
 @pytest.mark.parametrize("gas", antagonists.CONTAMINANTS)
 def test_a_traitor_who_can_work_atmospherics_pumps_a_contaminant_into_the_reservoir(monkeypatch, gas):
     game = new_game()
-    monkeypatch.setattr(antagonists.random, "choice", lambda options: gas)
+    fix_random(monkeypatch, antagonists, pick=lambda options: gas)
     assert ACTS["contaminate"](game, traitor_in(game, "Scientist")) == (
         "Someone has tampered with the life support reservoir.", "Atmospherics")
     assert reservoir(game)["moles"][gas] == pytest.approx(CONTAMINATE_MOLES)

@@ -13,15 +13,16 @@
     <div class="topbar-left">
       <a class="brand" href="{{ url_for('home') }}">Space Station Explorer</a>
     </div>
-    {% if current_user %}
     <div class="account">
+      {% if current_user %}
       <span class="account-name">{{ current_user }}</span>
       <form method="post" action="{{ url_for('logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button class="btn btn-small" type="submit">Log Out</button>
       </form>
+      {% endif %}
+      <a class="btn btn-small" href="{{ url_for('wiki.index') }}" target="_blank" rel="noopener">Player Guide</a>
     </div>
-    {% endif %}
   </header>
   <main class="page">
     {% with messages = get_flashed_messages(with_categories=true) %}

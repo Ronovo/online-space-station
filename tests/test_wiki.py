@@ -142,12 +142,20 @@ def test_the_botany_page_lists_the_vending_machine_from_the_game(client):
     assert f"<tr><td>Chainsaw</td><td>{price}</td><td>{stock}</td></tr>" in html
 
 
-def test_the_login_and_home_pages_link_to_the_guide(client):
-    assert 'href="/wiki/"' in text(client.get("/login"))
+GUIDE_LINK = '<a class="btn btn-small" href="/wiki/" target="_blank" rel="noopener">Player Guide</a>'
+
+
+def test_every_page_links_to_the_guide_from_its_header_in_a_new_tab(client):
+    for url in ("/login", "/register", "/wiki/", "/wiki/Health"):
+        page = text(client.get(url))
+        assert page.count(GUIDE_LINK) == 1 and "Log Out" not in page, url
+    assert text(client.get("/login")).count('href="/wiki/"') == 1
     register(client)
-    assert 'href="/wiki/"' in text(client.get("/"))
+    assert text(client.get("/")).count('href="/wiki/"') == 1
     start_round(client)
-    assert 'href="/wiki/"' in text(client.get("/"))
+    for url in ("/", "/play", "/wiki/Health"):
+        page = text(client.get(url))
+        assert page.count(GUIDE_LINK) == 1 and page.index("Log Out") < page.index(GUIDE_LINK), url
 
 
 def test_the_hazards_page_lists_every_hallway_accident(client):

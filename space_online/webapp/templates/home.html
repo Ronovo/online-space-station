@@ -66,11 +66,18 @@
       </ol>
     </details>
     {% endif %}
-    <p class="muted">
-      End a shift holding a job to unlock it: ask the Head of Personnel for it at Access Control on the Bridge. A shift
-      that ends without a new job lets you pick one instead. Head of Personnel opens once every other job is unlocked,
-      and Captain after a shift as Head of Personnel.
-    </p>
+    <details>
+      <summary>How to unlock jobs</summary>
+      <p class="muted">
+        Completing a shift in a job you have already unlocked lets you unlock another job. If you end the shift in a
+        different job, by asking for it at the Head of Personnel's Access Control, you unlock that job when the shift
+        ends.
+      </p>
+      <ul class="muted">
+        <li>Unlock Head of Personnel: unlock every job below it.</li>
+        <li>Unlock Captain: play a shift as Head of Personnel.</li>
+      </ul>
+    </details>
     {% if pick_from %}
     <form method="post" action="{{ url_for('unlock_job_route') }}" class="form-stack narrow-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -164,8 +171,6 @@
     <button class="btn btn-small" type="button" data-lobby-back>Back</button>
     {% endif %}
   </div>
-
-  <p class="center"><a class="btn" href="{{ url_for('wiki.index') }}">Player Guide</a></p>
 
 </section>
 <script id="creation-data" type="application/json">{{ {"names": npc_names}|tojson }}</script>

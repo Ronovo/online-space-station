@@ -27,9 +27,8 @@ from space_online.game.helper_methods.game_clock import format_elapsed, get_elap
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb, limb_label
 from space_online.game.helper_methods.jail import is_jailed
 from space_online.game.helper_methods.npc_movement import (
-    can_work,
+    able_holder,
     crew_aboard,
-    post_holder,
     recall_from_shuttle,
     send_to_shuttle,
 )
@@ -140,8 +139,7 @@ def captain_caller(name):
 
 def _working_captain(game):
     """The NPC Captain if they can work, else None."""
-    captain = post_holder(game.station_crew, "Captain")
-    return captain if captain is not None and can_work(captain) else None
+    return able_holder(game.station_crew, "Captain")
 
 
 def _npc_caller(game):
@@ -160,8 +158,7 @@ def call_shuttle(game, reason, urgent=False, caller=None):
     send_to_shuttle(game.station_crew, idle_only=True)
     message = (f"{caller or _npc_caller(game)} has called the crew shuttle: {reason}. "
                f"It docks at Departures in {format_elapsed(travel)}.")
-    game.announce("Crew Shuttle", message, kind="warning")
-    game.add_note(message)
+    game.announce("Crew Shuttle", message, kind="warning", note=True)
     return True
 
 
@@ -207,8 +204,7 @@ def recall_shuttle(game):
                    recalls=shuttle["recalls"] + 1, wait_logged=False)
     recall_from_shuttle(game.station_crew)
     message = "The crew shuttle has been recalled."
-    game.announce("Crew Shuttle", message, kind="warning")
-    game.add_note(message)
+    game.announce("Crew Shuttle", message, kind="warning", note=True)
     return True
 
 
@@ -264,8 +260,7 @@ def _throw_loose_player(game):
     _, after = change_limb(game.player_data, limb, -damage)
     message = (f"You weren't strapped in, and the launch throws you across the cabin. Your {limb_label(limb)} "
                f"took {damage}% damage and is now at {after}%.")
-    game.alert("Crew Shuttle", message, kind="warning")
-    game.add_note(message)
+    game.alert("Crew Shuttle", message, kind="warning", note=True)
 
 
 def _depart(game, elapsed):

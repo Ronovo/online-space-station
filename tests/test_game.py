@@ -13,16 +13,15 @@ from space_online.game.helper_methods.alcohol_helper import ALCOHOL_DECAY_AMOUNT
 from space_online.game.helper_methods.door_control import can_control_door
 from space_online.game.maps.donut import LOCKABLE_ROOM_KEYS
 from space_online.game.helper_methods.oxygen_helper import damage_for_tick
-from space_online.game.main import SpaceStationGame
+from space_online.game.main import MAX_NOTES, SpaceStationGame
 from space_online.game.helper_methods.random_events import build_job_event
+from space_online.game.helper_methods.station_power import set_system_level
 from space_online.game.maps import donut
 from space_online.game.maps.donut import DEPARTURES_KEY, MEDBAY_KEY
 from space_online.game.objects import botany_items
 from space_online.game.objects.botany_items import BOTANY_SEED_IDS
 from space_online.game.objects.items import get_item_definition
 from space_online.game.special_rooms.bridge import approve
-from space_online.game.special_rooms.engineering import set_system_level
-from space_online.game.special_rooms.shared import MAX_NOTES, add_note
 
 
 def test_every_job_is_listed_under_exactly_one_department():
@@ -124,11 +123,12 @@ def test_alcohol_wears_off_over_time():
 
 
 def test_notes_keep_only_the_newest():
-    player = new_shift("Ada", "Staff Assistant")
+    game = new_game()
     for n in range(MAX_NOTES + 5):
-        add_note(player, f"note {n}")
-    assert len(player["notes"]) == MAX_NOTES
-    assert player["notes"][-1]["text"] == f"note {MAX_NOTES + 4}"
+        game.add_note(f"note {n}")
+    notes = game.player_data["notes"]
+    assert len(notes) == MAX_NOTES
+    assert notes[-1]["text"] == f"note {MAX_NOTES + 4}"
 
 
 def test_the_botanist_is_only_asked_for_crops_botany_grows():

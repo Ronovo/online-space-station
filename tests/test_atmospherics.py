@@ -10,6 +10,7 @@ from helpers import (
     ctx,
     feedback,
     fill_air,
+    fix_random,
     give,
     give_tank,
     html,
@@ -646,8 +647,7 @@ def test_tank_holds_wants_a_gas_tank_mostly_of_the_gas_at_half_its_rating():
 
 def test_a_scientist_posted_here_gets_gas_requests_and_delivers_a_filled_tank(monkeypatch):
     game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
-    monkeypatch.setattr(random_events.random, "choice", lambda options: options[0])
-    monkeypatch.setattr(random_events.random, "randint", lambda low, high: 100)
+    fix_random(monkeypatch, random_events, randint=lambda low, high: 100)
     event = build_job_event(game)
     assert (event["title"], event["desc"]) == (
         "Gas Request", "The Doctor needs a gas tank of Oxygen. Deliver it to the MedBay for 100 credits.")
@@ -671,7 +671,7 @@ def test_a_scientist_posted_here_gets_gas_requests_and_delivers_a_filled_tank(mo
 
 def test_no_gas_request_comes_when_nobody_is_there_to_ask(monkeypatch):
     game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
-    monkeypatch.setattr(random_events.random, "choice", lambda options: options[0])
+    fix_random(monkeypatch, random_events)
     game.player_data["station_crew"] = []
     assert build_job_event(game) is None
 

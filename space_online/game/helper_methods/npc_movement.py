@@ -65,10 +65,16 @@ def post_holder(station_crew, job_name, room_key=None):
                  and room_key in (None, npc["post_key"])), None)
 
 
-def on_duty_npc_for_job(station_crew, job_name, room_key=None):
-    """The NPC post_holder finds if they are at their post and able to work, else None."""
+def able_holder(station_crew, job_name, room_key=None):
+    """The NPC post_holder finds if they are able to work, wherever they are right now, else None."""
     npc = post_holder(station_crew, job_name, room_key)
-    return npc if npc is not None and npc["on_duty"] and can_work(npc) else None
+    return npc if npc is not None and can_work(npc) else None
+
+
+def on_duty_npc_for_job(station_crew, job_name, room_key=None):
+    """The NPC able_holder finds if they are at their post, else None."""
+    npc = able_holder(station_crew, job_name, room_key)
+    return npc if npc is not None and npc["on_duty"] else None
 
 
 def player_holds_post(player_data, job_name, room_key=None):
@@ -149,13 +155,14 @@ def send_for_a_walk(npc):
 
 
 def call_npc(npc):
-    """Try to call a posted NPC back to their post. Callers handle a jailed or incapacitated NPC first.
+    """Try to call a posted NPC back to their post. One who is asleep never answers. Callers handle a jailed or
+    incapacitated NPC first.
     Returns (success, message).
     """
     name = npc["name"]
     if npc["on_duty"]:
         return True, f"{name} is already at their post."
-    if random.random() < NPC_CALL_SUCCESS_CHANCE:
+    if not npc["asleep"] and random.random() < NPC_CALL_SUCCESS_CHANCE:
         _return_to_post(npc)
         return True, f"{name} answers the call and heads back to their post."
     return False, f"{name} doesn't answer. Maybe try calling again later."

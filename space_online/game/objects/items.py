@@ -13,6 +13,7 @@ from space_online.game.objects.chemicals import CHEMISTRY_ITEMS
 from space_online.game.objects.food import FOOD_ITEMS
 from space_online.game.objects.gases import GAS_TANK, STATION_AIR
 from space_online.game.objects.mining_items import MINING_ITEMS
+from space_online.game.objects.smoking_items import CARTON_ID, SMOKING_ITEMS
 from space_online.game.objects.weapons import WEAPON_ITEMS
 
 # Tool IDs that fit inside a Basic Tools set (one of each).
@@ -23,7 +24,7 @@ GAS_ANALYZER_ID = "gas_analyzer"
 TRANSFER_VALVE_ID = "transfer_valve"
 BOMB_ID = "transfer_valve_bomb"
 NO_SCANNER = "Your PDA has no scanner for this."
-NON_STACKABLE_ITEM_IDS = frozenset({"basic_tools", ARTIFACT_ID})
+NON_STACKABLE_ITEM_IDS = frozenset({"basic_tools", ARTIFACT_ID, CARTON_ID})
 
 WELCOME_GUIDE_CONTENT = """WELCOME TO SPACE STATION EXPLORER
 
@@ -187,6 +188,7 @@ ALL_ITEMS.update(BOTANY_ITEMS)
 ALL_ITEMS.update(CHEMISTRY_ITEMS)
 ALL_ITEMS.update(MINING_ITEMS)
 ALL_ITEMS.update(WEAPON_ITEMS)
+ALL_ITEMS.update(SMOKING_ITEMS)
 
 DEFAULT_LOCKER_ITEM_IDS = [
     "welcome_guide",
@@ -352,7 +354,6 @@ def _select_item(game, state, args, predicate=None):
         state["selected_id"] = item.get("id")
 
 
-USABLE_ITEM_IDS = ("aloe", "basic_tools", GAS_ANALYZER_ID, TRANSFER_VALVE_ID, BOMB_ID)
 ALOE_BURN_RELIEF = 10
 
 
@@ -383,45 +384,112 @@ def item_scanner(job):
     return decorator
 
 
-def _offered(item, action):
-    """Whether an item's menu offers one of its actions: Use only on items that have a use, and only the valve
-    action that changes a Gas Tank's valve."""
-    if action == "use":
-        return item.get("id") in USABLE_ITEM_IDS or _heals(item) or is_usable_artifact(item)
-    if action in ("open_valve", "close_valve"):
-        return item["attributes"]["valve_open"] == (action == "close_valve")
-    if action in ("set_timer", "disarm"):
-        return (item["attributes"]["goes_off_at"] is None) == (action == "set_timer")
+# item id -> fn(item) -> the sentence examining that item adds to its description.
+_EXAMINE_DETAILS = {}
+
+
+def examine_detail(item_id):
+    """Register fn(item) as the sentence examining this item adds to its description."""
+    def decorator(fn):
+        _EXAMINE_DETAILS[item_id] = fn
+        return fn
+    return decorator
+
+
+@examine_detail(GAS_TANK_ID)
+def _tank_gauge(item):
+    return f"Its gauge reads {gas_mix.pressure(item['attributes']['contents'], GAS_TANK['volume']):.1f} kPa."
+
+
+def _always(item):
     return True
 
 
+# action name -> (fn(game, state, item), offered(item)) for what an item does from its inventory menu.
+_ITEM_ACTIONS = {}
+
+
+def item_action(name, offered=_always):
+    """Register fn(game, state, item) as an action on an item's inventory menu. Its button shows while
+    offered(item)."""
+    def decorator(fn):
+        _ITEM_ACTIONS[name] = (fn, offered)
+        return fn
+    return decorator
+
+
+# item id -> fn(game, state, item) for what Use does with that item.
+_ITEM_USES = {}
+
+
+def item_use(item_id):
+    """Register fn(game, state, item) as what Use does with this item."""
+    def decorator(fn):
+        _ITEM_USES[item_id] = fn
+        return fn
+    return decorator
+
+
 def _other_actions(item):
-    """The actions an item's menu offers: those with a handler that _offered allows."""
-    return [action for action in item.get("actions", []) if action in _ITEM_ACTION_HANDLERS and _offered(item, action)]
+    """The registered actions an item's menu offers now."""
+    return [name for name in item.get("actions", []) if name in _ITEM_ACTIONS and _ITEM_ACTIONS[name][1](item)]
+
+
+def _action_rows(actions):
+    """The name and button label of each action."""
+    return [{"name": action, "label": action.replace("_", " ").title()} for action in actions]
 
 
 def _is_equippable(item):
     return "equip" in item.get("actions", [])
 
 
-def _hand_rows(player_data):
+def is_lit(item):
+    """Whether an item that can burn, a lighter or a cigarette, is burning."""
+    return bool((item.get("attributes") or {}).get("lit"))
+
+
+# action name -> (fn(game, side, item), offered(item)) for what an item does from the hand that holds it.
+_HELD_ACTIONS = {}
+
+
+def held_action(name, offered):
+    """Register fn(game, side, item) as an action of an item held in a hand. Its button shows while offered(item)."""
+    def decorator(fn):
+        _HELD_ACTIONS[name] = (fn, offered)
+        return fn
+    return decorator
+
+
+def _held_actions(item):
+    """The actions a held item offers now."""
+    return [name for name in item.get("held_actions", []) if _HELD_ACTIONS[name][1](item)]
+
+
+def _hand_rows(player_data, with_actions=False):
     hands = player_data["hands"]
     rows = []
     for side, label in HAND_SIDES:
         held = hands.get(side)
-        rows.append({
+        row = {
             "side": side,
             "label": label,
-            "held": held["name"] if held else None,
-        })
+            "held": (f"{held['name']} (lit)" if is_lit(held) else held["name"]) if held else None,
+        }
+        if with_actions:
+            row["actions"] = _action_rows(_held_actions(held)) if held else []
+        rows.append(row)
     return rows
 
 
 def _unequip(game, side):
-    """Return a held item from hand back into inventory."""
+    """Return a held item from hand back into inventory. Something lit stays in the hand."""
     hands = game.player_data["hands"]
     item = hands[side]
     if item is None:
+        return
+    if is_lit(item):
+        game.alert(item["name"], item["lit_warning"])
         return
     add_to_inventory(game.player_data, item)
     hands[side] = None
@@ -455,7 +523,7 @@ def _equip_to_hand(game, index, item_id, side):
 def inventory_panel(game, state):
     selected = _selected_item(game, state)
     return {
-        "hands": _hand_rows(game.player_data),
+        "hands": _hand_rows(game.player_data, with_actions=True),
         "item_rows": _item_rows(game),
         "selected": state.get("selected") if selected else None,
         "can_examine": selected is not None,
@@ -477,14 +545,10 @@ def examine(game, state, args):
         return
     item_name = item.get("name", "Unknown Item")
     text = item.get("description", "No description available.")
-    if item.get("id") == GAS_TANK_ID:
-        tank = gas_mix.pressure(item["attributes"]["contents"], GAS_TANK["volume"])
-        text += f" Its gauge reads {tank:.1f} kPa."
-    elif item.get("id") == BOMB_ID:
-        text += " Its two tanks' gauges read " + " and ".join(
-            f"{gas_mix.pressure(mix, GAS_TANK['volume']):.1f} kPa" for mix in item["attributes"]["contents"]) + "."
-    game.add_note(f"Examined the {item_name}.")
-    game.alert(f"Examine: {item_name}", text)
+    detail = _EXAMINE_DETAILS.get(item.get("id"))
+    if detail:
+        text += f" {detail(item)}"
+    game.alert(f"Examine: {item_name}", text, note=f"Examined the {item_name}.")
 
 
 @panel_action("inventory")
@@ -495,6 +559,16 @@ def scan(game, state, args):
         return
     scanner = ITEM_SCANNERS.get(game.player_data["job"])
     game.alert(f"PDA Scan: {item['name']}", scanner(item) if scanner else NO_SCANNER)
+
+
+@panel_action("inventory", "held_action")
+def do_held_action(game, state, args):
+    """Run one of the actions the item held in a hand offers."""
+    item = game.player_data["hands"].get(args["side"])
+    name = args["name"]
+    if item is None or name not in _held_actions(item):
+        return
+    _HELD_ACTIONS[name][0](game, args["side"], item)
 
 
 @panel_action("inventory")
@@ -516,35 +590,35 @@ def item_actions_panel(game, state):
         return None
     return {
         "title": f"Actions: {item.get('name', 'Item')}",
-        "actions": [
-            {"name": action, "label": action.replace("_", " ").title()} for action in _other_actions(item)
-        ],
+        "actions": _action_rows(_other_actions(item)),
     }
 
 
-@panel_action("item_actions")
-def item_action(game, state, args):
+@panel_action("item_actions", "item_action")
+def do_item_action(game, state, args):
     item = _item_at(game, state["index"], state["item_id"])
     name = args["name"]
     if item is None or name not in _other_actions(item):
         return
-    _ITEM_ACTION_HANDLERS[name](game, state, item)
+    _ITEM_ACTIONS[name][0](game, state, item)
 
 
+@item_action("read")
 def _read_item(game, state, item):
     game.add_note(f"Read the {item.get('name', 'Readable Item')}.")
     game.open_panel("read_item", index=state["index"], item_id=state["item_id"])
 
 
+@item_action("drop")
 def _drop_item(game, state, item):
     """Put one of the item down where the player is standing. It stays there until it is picked up."""
     dropped = remove_one_from_inventory(game.player_data, state["index"])
     stack_into(game.floor_here(), dropped)
     game.close_panel("item_actions")
-    game.add_note(f"Dropped the {item['name']}.")
-    game.alert("Drop", f"You put the {item['name']} down. It will stay here.")
+    game.alert("Drop", f"You put the {item['name']} down. It will stay here.", note=f"Dropped the {item['name']}.")
 
 
+@item_action("drink")
 def _drink_item(game, state, item):
     item_name = item.get("name", "drink")
     attributes = item.get("attributes", {})
@@ -558,43 +632,41 @@ def _drink_item(game, state, item):
     if alcoholic:
         game.player_data["alcohol_percent"] += alcohol_content
         alc = game.player_data["alcohol_percent"]
-        game.add_note(f"Drank the {item_name}. Alcohol is now {alc:.1f}%.")
-        game.alert("Drink", f"You finish the {item_name}.\nThirst: {thirst:.0f}%\nAlcohol: {alc:.1f}%")
+        game.alert("Drink", f"You finish the {item_name}.\nThirst: {thirst:.0f}%\nAlcohol: {alc:.1f}%",
+                   note=f"Drank the {item_name}. Alcohol is now {alc:.1f}%.")
     else:
-        game.add_note(f"Drank the {item_name}.")
-        game.alert("Drink", f"You finish the {item_name}.\nThirst: {thirst:.0f}%")
+        game.alert("Drink", f"You finish the {item_name}.\nThirst: {thirst:.0f}%", note=f"Drank the {item_name}.")
 
 
+@item_action("eat")
 def _eat_item(game, state, item):
     item_name = item.get("name", "food")
     remove_one_from_inventory(game.player_data, state["index"])
     game.close_panel("item_actions")
     hunger = satisfy(game.player_data, "hunger", item.get("attributes", {}).get("feeds", DEFAULT_FEEDS))
     mended = _apply_heals(game.player_data, _heals(item) or {})
-    game.add_note(f"Ate the {item_name}.")
-    game.alert("Eat", "\n".join([f"You eat the {item_name}.", f"Hunger: {hunger:.0f}%", *mended]))
+    game.alert("Eat", "\n".join([f"You eat the {item_name}.", f"Hunger: {hunger:.0f}%", *mended]),
+               note=f"Ate the {item_name}.")
 
 
-def _use_item(game, state, item):
-    """Use a remedy, aloe, an analysed artifact or the Gas Analyzer, open the transfer valve's panel from a valve or a
-    bomb, or open a basic_tools container."""
+def _use_of(item):
+    """fn(game, state, item) for what Use does with an item, or None when it has no use."""
     if is_usable_artifact(item):
-        game.close_panel("item_actions")
-        if use_artifact(game, item):
-            remove_one_from_inventory(game.player_data, state["index"])
-    elif _heals(item):
-        _use_remedy(game, state, item)
-    elif item["id"] == "aloe":
-        _use_aloe(game, state)
-    elif item["id"] == GAS_ANALYZER_ID:
-        _use_analyzer(game)
-    elif item["id"] in (TRANSFER_VALVE_ID, BOMB_ID):
-        game.close_panel("item_actions")
-        game.open_panel("transfer_valve")
-    else:
-        uid = item.setdefault("uid", uuid.uuid4().hex)
-        game.close_panel("item_actions")
-        game.open_panel("basic_tools", uid=uid)
+        return _use_analysed_artifact
+    if _heals(item):
+        return _use_remedy
+    return _ITEM_USES.get(item.get("id"))
+
+
+@item_action("use", offered=_use_of)
+def _use_item(game, state, item):
+    _use_of(item)(game, state, item)
+
+
+def _use_analysed_artifact(game, state, item):
+    game.close_panel("item_actions")
+    if use_artifact(game, item):
+        remove_one_from_inventory(game.player_data, state["index"])
 
 
 def _apply_heals(player_data, heals):
@@ -626,11 +698,11 @@ def _use_remedy(game, state, item):
         return
     remove_one_from_inventory(game.player_data, state["index"])
     game.close_panel("item_actions")
-    game.add_note(f"Used {with_article(name.lower())}.")
-    game.alert(name, f"You use the {name.lower()}:\n\n" + "\n".join(lines))
+    game.alert(name, f"You use the {name.lower()}:\n\n" + "\n".join(lines), note=f"Used {with_article(name.lower())}.")
 
 
-def _use_aloe(game, state):
+@item_use("aloe")
+def _use_aloe(game, state, item):
     """Soothe burns by ALOE_BURN_RELIEF; the aloe is kept when there are none."""
     player_data = game.player_data
     if player_data["damage"]["burn"] <= 0:
@@ -639,11 +711,12 @@ def _use_aloe(game, state):
     before, after = reduce_damage(player_data, "burn", ALOE_BURN_RELIEF)
     remove_one_from_inventory(player_data, state["index"])
     game.close_panel("item_actions")
-    game.add_note("Used an aloe leaf on your burns.")
-    game.alert("Aloe", f"The aloe soothes your burns.\n\nBurn: {before}% → {after}%")
+    game.alert("Aloe", f"The aloe soothes your burns.\n\nBurn: {before}% → {after}%",
+               note="Used an aloe leaf on your burns.")
 
 
-def _use_analyzer(game):
+@item_use(GAS_ANALYZER_ID)
+def _use_analyzer(game, state, item):
     """Read the station's air, every Gas Tank the player carries or holds, and each tank on a bomb they carry into the
     log."""
     carried = game.player_data["inventory"] + held_items(game.player_data)
@@ -653,10 +726,17 @@ def _use_analyzer(game):
               for item in carried if item.get("id") == BOMB_ID
               for side, mix in enumerate(item["attributes"]["contents"], 1)]
     game.close_panel("item_actions")
-    game.add_note("Read the gas analyzer: " + " ".join(lines))
-    game.alert("Gas Analyzer", "\n".join(lines))
+    game.alert("Gas Analyzer", "\n".join(lines), note="Read the gas analyzer: " + " ".join(lines))
 
 
+@item_use("basic_tools")
+def _open_toolkit(game, state, item):
+    uid = item.setdefault("uid", uuid.uuid4().hex)
+    game.close_panel("item_actions")
+    game.open_panel("basic_tools", uid=uid)
+
+
+@item_action("equip")
 def _equip_item(game, state, item):
     game.open_panel("equip_hand", index=state["index"], item_id=state["item_id"])
 
@@ -670,24 +750,8 @@ def _set_valve(open_valve):
     return handler
 
 
-_ITEM_ACTION_HANDLERS = {
-    "read": _read_item,
-    "drop": _drop_item,
-    "drink": _drink_item,
-    "eat": _eat_item,
-    "use": _use_item,
-    "equip": _equip_item,
-    "open_valve": _set_valve(True),
-    "close_valve": _set_valve(False),
-}
-
-
-def item_action(name):
-    """Register fn(game, state, item) as the handler of an item action that another module defines."""
-    def decorator(fn):
-        _ITEM_ACTION_HANDLERS[name] = fn
-        return fn
-    return decorator
+item_action("open_valve", offered=lambda tank: not tank["attributes"]["valve_open"])(_set_valve(True))
+item_action("close_valve", offered=lambda tank: tank["attributes"]["valve_open"])(_set_valve(False))
 
 
 @register_panel("read_item", "Reading")

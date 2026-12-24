@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import ctx, last_message, new_game, notes
+from helpers import ctx, fix_random, last_message, new_game, notes
 from space_online.game.helper_methods import stock_market
 from space_online.game.helper_methods.stock_market import (
     CYCLE_INTERVAL_SECONDS,
@@ -32,7 +32,7 @@ PRICES = [("Cheap", 10.0, 12.0), ("Pricey", 2000.0, 1500.0), ("Middling", 100.0,
 
 def test_prices_never_fall_below_one_credit_and_keep_fifty_cycles_of_history(monkeypatch):
     company = Company("Sinking", 1.05)
-    monkeypatch.setattr(stock_market.random, "uniform", lambda low, high: low)
+    fix_random(monkeypatch, stock_market, uniform=lambda low, high: low)
     for _ in range(60):
         company.update_value()
     assert company.current_value == 1.0
@@ -59,16 +59,14 @@ def test_the_trade_log_keeps_only_recent_cycles():
 
 def test_a_market_tip_repeats_one_of_the_headlines(monkeypatch):
     assert generate_market_tip([]) is None
-    monkeypatch.setattr(stock_market.random, "choice", lambda options: options[-1])
+    fix_random(monkeypatch, stock_market, pick=lambda options: options[-1])
     news = [{"text": "Cheap beats its earnings forecast"}, {"text": "Pricey misses its quarterly targets"}]
     assert generate_market_tip(news) == "Overheard in the hall: Pricey misses its quarterly targets."
 
 
 def test_each_cycle_has_headlines_about_different_companies(monkeypatch):
     companies = [Company(name, 10.0) for name in ("Cheap", "Pricey", "Middling", "Fourth")]
-    monkeypatch.setattr(stock_market.random, "sample", lambda population, count: population[:count])
-    monkeypatch.setattr(stock_market.random, "choice", lambda options: options[0])
-    monkeypatch.setattr(stock_market.random, "random", lambda: stock_market.NEWS_REAL_CHANCE)
+    fix_random(monkeypatch, stock_market, roll=stock_market.NEWS_REAL_CHANCE)
     news = stock_market.generate_news(companies)
     assert news == [{"company": name, "direction": "up", "text": f"{name} beats its earnings forecast", "real": False}
                     for name in ("Cheap", "Pricey", "Middling")]
@@ -82,7 +80,7 @@ def test_real_news_pushes_its_company_and_fake_news_does_not(monkeypatch):
         {"company": "Falling", "direction": "down", "text": "", "real": True},
         {"company": "Rumoured", "direction": "up", "text": "", "real": False},
     ])
-    monkeypatch.setattr(stock_market.random, "uniform", lambda low, high: low)
+    fix_random(monkeypatch, stock_market, uniform=lambda low, high: low)
     engine.tick_if_due(CYCLE_INTERVAL_SECONDS)
     low = stock_market.NEWS_MOVE_RANGE[0]
     assert (rising.current_value, falling.current_value, rumoured.current_value) == (

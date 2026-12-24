@@ -26,17 +26,15 @@ class PlayerMovementMixin:
             before, after = change_limb(self.player_data, limb, -damage)
             limb_name = limb_label(limb)
             self.alert("You Fall", f"You stumble and fall hard!\n\nYour {limb_name} took {damage}% blunt damage "
-                                   f"and is now at {after}%.")
-            self.add_note(f"Fell while intoxicated ({alcohol:.1f}% alcohol). {limb_name} took {damage}% blunt damage "
-                          f"(from {before}% to {after}%).")
+                                   f"and is now at {after}%.",
+                       note=f"Fell while intoxicated ({alcohol:.1f}% alcohol). {limb_name} took {damage}% blunt "
+                            f"damage (from {before}% to {after}%).")
             return True
 
         self.alert(
             "You Stumble",
             "You stumble and lose your footing. You stay where you are.",
-        )
-        self.add_note(
-            f"Stumbled while intoxicated ({alcohol:.1f}% alcohol) and failed to move."
+            note=f"Stumbled while intoxicated ({alcohol:.1f}% alcohol) and failed to move.",
         )
         return True
 

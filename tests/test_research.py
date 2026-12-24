@@ -6,6 +6,7 @@ from flask import render_template
 from helpers import (
     ctx,
     duty,
+    fix_random,
     give,
     give_duty,
     in_room,
@@ -267,7 +268,7 @@ def test_each_science_lab_talks_to_and_calls_its_own_scientist(monkeypatch):
     researcher.update(on_duty=False, location={"x": 2, "y": 5})
     assert labels(game) == ["The scientist is away from the lab.", f"Call {researcher['name']}",
                             "Back to Station Menu"]
-    monkeypatch.setattr(npc_movement.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, npc_movement)
     game.perform("room.call_npc", {"job": "Scientist"})
     assert (researcher["on_duty"], researcher["location"]) == (True, location_from_key(RESEARCH_KEY))
     own_lab = in_lab(post=RESEARCH_KEY)

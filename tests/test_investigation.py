@@ -32,8 +32,7 @@ def threats_act(game, seconds):
 
 
 def test_every_threat_is_out_to_do_something_and_a_hurtful_one_is_after_a_crew_member(monkeypatch):
-    rolls(monkeypatch)
-    monkeypatch.setattr(antagonists.random, "sample", lambda kinds, count: ["Vampire", "Traitor", "Space Pirate"])
+    fix_random(monkeypatch, antagonists, sample=lambda kinds, count: ["Vampire", "Traitor", "Space Pirate"])
     crew_list = new_game().station_crew
     vampire, traitor, pirate = new_threats(ANTAGONIST, crew_list)
     marks = [npc["name"] for npc in crew_list if npc["name"] != vampire["crew_name"]]

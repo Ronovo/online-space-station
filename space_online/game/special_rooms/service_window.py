@@ -2,7 +2,7 @@
 
 from typing import NamedTuple
 
-from space_online.game.helper_methods.npc_movement import can_work, post_holder
+from space_online.game.helper_methods.npc_movement import able_holder
 from space_online.game.helper_methods.ui_panels import current_feedback, panel_action, register_panel, set_feedback
 from space_online.game.helper_methods.window_stock import other_side
 
@@ -26,8 +26,7 @@ def register_window_side(side, **details):
 def window_partner(game, side):
     """The crew member who works the other side of the window from side, wherever they are, or None when nobody
     holds that post or they can't work."""
-    npc = post_holder(game.station_crew, SIDES[other_side(side)].job)
-    return npc if npc is not None and can_work(npc) else None
+    return able_holder(game.station_crew, SIDES[other_side(side)].job)
 
 
 def _giving_side(state):

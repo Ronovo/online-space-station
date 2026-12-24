@@ -119,14 +119,14 @@ def _menu_order(counter, game, state, args):
     add_to_inventory(player_data, counter.build_item(name, details))
 
     if not price:
-        game.add_note(f"{counter.poured} {with_article(name)} on the house. Added to inventory.")
         game.alert("Order Successful", f"You {counter.pour} yourself {with_article(name)} on the house. "
-                                       f"It has been added to your inventory.")
+                                       f"It has been added to your inventory.",
+                   note=f"{counter.poured} {with_article(name)} on the house. Added to inventory.")
         return
-    game.add_note(f"Purchased {name} at the {counter.place} for {price} credits. Added to inventory.")
     game.alert(
         "Order Successful",
         f"You've ordered {with_article(name)} for {price} credits. It has been added to your inventory.",
+        note=f"Purchased {name} at the {counter.place} for {price} credits. Added to inventory.",
     )
 
 

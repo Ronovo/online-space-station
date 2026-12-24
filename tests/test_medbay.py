@@ -3,6 +3,7 @@ from helpers import (
     choose,
     crew,
     ctx,
+    fix_random,
     give_duty,
     in_room,
     labels,
@@ -344,7 +345,7 @@ def test_a_doctor_can_call_an_away_scientist_back_and_then_sees_when_the_next_re
     assert buttons(game)[:3] == [(f"Remedies in stock: {STARTING_REMEDIES}.", None),
                                  ("The scientist is away from the Chemistry Lab.", None),
                                  (f"Call {away['name']}", "room.call_npc")]
-    monkeypatch.setattr(npc_movement.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, npc_movement)
     game.perform("room.call_npc", {"job": "Scientist"})
     assert (away["on_duty"], researcher["on_duty"]) == (True, False)
     game.player_data["game_clock"]["elapsed_seconds"] = 30

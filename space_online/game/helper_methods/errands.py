@@ -81,8 +81,7 @@ def finish_duty(game, duty, note, message, reward=0):
     player_data["credits"] += reward
     player_data["duties"].remove(duty)
     record_duty_done(player_data)
-    game.add_note(note)
-    game.alert("Duty Done", message)
+    game.alert("Duty Done", message, note=note)
 
 
 def tick_duty_expiry(game):
@@ -93,8 +92,7 @@ def tick_duty_expiry(game):
         player_data["duties"].remove(duty)
         player_data["round"]["duties_missed"] += 1
         message = f"You ran out of time: {duty['summary']}."
-        game.alert("Duty Missed", message, kind="warning")
-        game.add_note(message)
+        game.alert("Duty Missed", message, kind="warning", note=True)
 
 
 @register_panel("duties", "Duties")

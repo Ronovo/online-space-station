@@ -83,8 +83,7 @@ def start_hazard(game, room_key, kind):
     """Break a hazard out in a room and tell the station."""
     set_hazard(game.player_data, room_key, kind)
     message = HAZARDS[kind]["starts"].format(room=ROOMS[room_key].name)
-    game.announce("Hazard", message, kind="warning")
-    game.add_note(message)
+    game.announce("Hazard", message, kind="warning", note=True)
 
 
 def start_random_hazard(game):
@@ -116,8 +115,7 @@ def fix_hazard(game, room_key):
     if player_data["job"] == "Engineer":
         record_duty_done(player_data)
     message = hazard["fixed"].format(tool=tool.lower())
-    game.alert("Hazard", message)
-    game.add_note(message)
+    game.alert("Hazard", message, note=True)
 
 
 def _hit(player_data, kind):

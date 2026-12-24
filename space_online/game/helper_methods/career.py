@@ -100,8 +100,8 @@ def pay_salary(game):
     round_["paid_through"] += due * PAY_INTERVAL_SECONDS
     round_["salary_paid"] += pay
     player_data["credits"] += pay
-    game.alert("Payday", f"Your {player_data['job']} salary has been paid: {pay} credits.")
-    game.add_note(f"Paid {pay} credits in salary.")
+    game.alert("Payday", f"Your {player_data['job']} salary has been paid: {pay} credits.",
+               note=f"Paid {pay} credits in salary.")
 
 
 def _cash_out(shift):

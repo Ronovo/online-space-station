@@ -24,6 +24,7 @@ from space_online.game.helper_methods.station_air import AIR_MOLES
 from space_online.game.maps.donut import ATMOSPHERICS_KEY, DEPARTURES_KEY, location_from_key
 from space_online.game.objects.gases import GAS_TANK, ROOM_TEMP
 from space_online.game.objects.items import add_to_inventory, get_item_definition
+from space_online.game.special_rooms.bridge import apply_access_request_job
 
 CSRF = "test-csrf-token"
 QUESTION = QUESTIONS[0]
@@ -117,6 +118,12 @@ def at_atmospherics_station(panel=None):
     game = in_atmospherics(room_mode="atmospherics_station")
     if panel:
         game.perform(f"room.show_{panel}", {})
+    return game
+
+
+def change_job(game, job):
+    """Give the player another job, as an approved access request does."""
+    apply_access_request_job(game, job)
     return game
 
 
@@ -336,11 +343,13 @@ def tick_after(game, seconds=60):
 
 
 def fix_random(monkeypatch, *modules, roll=0.0, pick=lambda options: list(options)[0],
-               randint=lambda low, high: high):
+               randint=lambda low, high: high, **draws):
     """Fix every random draw in these modules: random() returns roll, choice() and randint() go through pick and
-    randint, shuffle() keeps the order and sample() takes the first ones."""
+    randint, shuffle() keeps the order and sample() takes the first ones. draws replaces or adds a draw by name,
+    such as uniform."""
     fake = SimpleNamespace(random=lambda: roll, choice=pick, randint=randint, shuffle=lambda items: None,
                            sample=lambda items, count: list(items)[:count])
+    vars(fake).update(draws)
     for module in modules:
         monkeypatch.setattr(module, "random", fake)
 

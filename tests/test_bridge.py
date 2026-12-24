@@ -5,6 +5,7 @@ from helpers import (
     choose,
     crew,
     drain,
+    fix_random,
     give_duty,
     in_room,
     labels,
@@ -27,7 +28,7 @@ def on_bridge(department="Civilian", job="Staff Assistant"):
 
 
 def hop_says(monkeypatch, yes):
-    monkeypatch.setattr(bridge.random, "random", lambda: 0.0 if yes else 0.99)
+    fix_random(monkeypatch, bridge, roll=0.0 if yes else 0.99)
 
 
 def request_job(game, job, by=None, decide_at=30):
@@ -96,7 +97,7 @@ def test_requesting_a_job_at_access_control(monkeypatch):
     game.perform("panel.select", {"job": "Captain"})
     game.perform("panel.select", {"job": "Doctor"})
     assert panel(game)["ctx"]["result"] == {"text": "Ada → Doctor", "color": "white"}
-    monkeypatch.setattr(bridge.random, "randint", lambda low, high: low)
+    fix_random(monkeypatch, bridge, randint=lambda low, high: low)
     game.perform("panel.submit", {})
     ctx = panel(game)["ctx"]
     assert (ctx["result"], ctx["feedback"]["text"]) == ({"text": bridge.ACCESS_PENDING, "color": "cyan"},

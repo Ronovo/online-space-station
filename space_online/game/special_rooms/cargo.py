@@ -118,8 +118,8 @@ def sell_exports(game, name=None):
     player_data["inventory"][:] = [item for item in player_data["inventory"]
                                    if not any(item is gone for gone in sold)]
     player_data["credits"] += total
-    game.add_note(f"Sold {listed} at the export counter for {total} credits.")
-    game.alert("Export Counter", f"You sell {listed} for {total} credits.")
+    game.alert("Export Counter", f"You sell {listed} for {total} credits.",
+               note=f"Sold {listed} at the export counter for {total} credits.")
 
 
 def goods_name(item):
@@ -333,8 +333,8 @@ class Cargo(SpecialRoomBase):
         for item_id in items:
             add_to_inventory(self.player_data, get_item_definition(item_id))
         self.cargo[key] = []
-        self.add_note(f"Collected {names} from the Cargo Bay.")
-        self.game.alert("Cargo Bay", f"You take {names} off the conveyor.")
+        self.game.alert("Cargo Bay", f"You take {names} off the conveyor.",
+                        note=f"Collected {names} from the Cargo Bay.")
 
     @room_action(station="cargo_station")
     def collect_deliveries(self):

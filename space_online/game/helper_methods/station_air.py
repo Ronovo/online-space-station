@@ -200,8 +200,7 @@ def _flash(game, air):
         member["damage"]["burn"] = min(100, member["damage"]["burn"] + FLASH_BURN)
     message = (f"The fuel in the station's air catches a spark and flashes into flame. Everyone is burned. "
                f"Burn damage: {game.player_data['damage']['burn']}%.")
-    game.alert("Station Air", message, kind="error")
-    game.add_note(message)
+    game.alert("Station Air", message, kind="error", note=True)
     safe = [key for key in HAZARD_ROOM_KEYS if not room_hazard(game.player_data, key)]
     if safe:
         start_hazard(game, random.choice(safe), "fire")

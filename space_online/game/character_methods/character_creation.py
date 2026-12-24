@@ -30,6 +30,7 @@ from space_online.game.helper_methods.npc_movement import (
 )
 from space_online.game.helper_methods.game_clock import default_game_clock
 from space_online.game.objects.botany_items import new_botany
+from space_online.game.objects.smoking_items import new_cigarette_machine
 
 NPC_NAMES = [
     "Alex Chen", "Morgan Yu", "Sarah Connor", "John Shepard", "Ellen Ripley",
@@ -302,6 +303,7 @@ def new_shift(player_name, job, mode=PEACEFUL, credits=None):
         "station_power": station_power,
         "ship_map": copy.deepcopy(donut.SHIP_MAP),
         "botany": new_botany(),
+        "cigarette_machine": new_cigarette_machine(),
         "game_clock": default_game_clock(),
         "notes": [],
         "log": [{"at": 0, "title": "Your Post", "kind": "info",

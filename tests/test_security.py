@@ -1,6 +1,19 @@
 import pytest
 
-from helpers import buttons, crew, duty_id, give_duty, in_room, labels, last_message, notes, open_station, panel
+from helpers import (
+    buttons,
+    change_job,
+    crew,
+    duty_id,
+    fix_random,
+    give_duty,
+    in_room,
+    labels,
+    last_message,
+    notes,
+    open_station,
+    panel,
+)
 from space_online.game.helper_methods import jail
 from space_online.game.helper_methods.jail import MAX_FINE, arrest_member, is_jailed, security_hallway_location
 from space_online.game.special_rooms.security import MAX_REASON_LENGTH
@@ -26,7 +39,7 @@ def test_visitors_can_talk_to_the_guard():
 def test_the_guard_collects_a_visitors_fine(monkeypatch):
     game = in_security()
     game.player_data.update(fine_amount=100, fine_reason="Littering")
-    monkeypatch.setattr(jail.random, "random", lambda: 0.99)
+    fix_random(monkeypatch, jail, roll=0.99)
     game.perform("room.talk_to_guard", {})
     assert last_message(game) == ("Fine Paid", "The security guard collects your unpaid fine of 100 credits.\n"
                                                "Reason: Littering")
@@ -109,6 +122,25 @@ def test_issuing_and_clearing_a_warrant():
     assert (doctor["warrant"], doctor["warrant_reason"]) == (False, "")
     game.perform("panel.clear_warrant", {})
     assert last_message(game) == ("Warrant", f"{doctor['name']} does not have a warrant.")
+
+
+def test_a_console_left_open_stops_working_when_the_guard_changes_job():
+    game = in_security("Security", "Security Guard")
+    doctor = crew(game, "Doctor")
+    security_console(game, "show_issue_warrant")
+    game.perform("panel.select", {"name": doctor["name"]})
+    change_job(game, "Bartender")
+    game.perform("panel.issue_warrant", {})
+    assert (game.ui["panels"], game._messages) == ([], [])
+
+
+def test_a_form_opened_from_the_console_closes_with_it():
+    game = in_security("Security", "Security Guard")
+    doctor = crew(game, "Doctor")
+    charge(game, doctor["name"], "issue_warrant")
+    change_job(game, "Bartender")
+    game.perform("panel.confirm", {"reason": "Theft"})
+    assert (doctor["warrant"], game._messages, panel(game)) == (False, [], None)
 
 
 def test_the_warrant_list_shows_who_is_wanted_or_fined():

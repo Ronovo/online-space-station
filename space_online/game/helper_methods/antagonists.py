@@ -45,6 +45,7 @@ from space_online.game.helper_methods.rounds import (
     round_over,
 )
 from space_online.game.helper_methods.station_air import RESERVOIR_FILL
+from space_online.game.helper_methods.station_power import switch_solar
 from space_online.game.helper_methods.ui_panels import register_panel
 from space_online.game.maps import donut
 from space_online.game.objects.gases import ROOM_TEMP
@@ -258,8 +259,7 @@ def _sabotage(game, threat):
         fault_system(power, system_key)
         return (f"Someone has sabotaged the {system_name(system_key)}. It needs repairing from the Engineering Panel.",
                 "Engineering Bay")
-    if power["solar_charging"]:
-        power["solar_charging"] = False
+    if switch_solar(power, False):
         return "The solar array has been shut down from outside Engineering.", "Engineering Bay"
     return None
 
@@ -335,8 +335,7 @@ def _reveal(game, threat):
     unmasked = (f"{host['name']} ({host['job']}) is the {threat['type']}." if host
                 else f"{capitalized(threat['name'])} is aboard.")
     message = f"{attacked} {unmasked} Security is hunting them."
-    game.announce("Threat Revealed", message, kind="error")
-    game.add_note(message)
+    game.announce("Threat Revealed", message, kind="error", note=True)
 
 
 def _host(game, threat):
@@ -381,8 +380,7 @@ def _act(game, threat):
                                      "away": _crew_away(game, _host(game, threat))})
     if threat["revealed"]:
         message = f"{capitalized(threat['name'])} strikes again. {message}"
-    game.announce("Station Incident", message, kind="warning")
-    game.add_note(message)
+    game.announce("Station Incident", message, kind="warning", note=True)
 
 
 def _resolve(game, threat, fate):
@@ -426,8 +424,7 @@ def _crew_responds(game, threat):
         outcome = "arrested" if threat["humanoid"] else "destroyed"
         _resolve(game, threat, f"{outcome} by {responder['name']}")
         message = f"{responder['name']} ({responder['job']}) has {outcome} {threat['name']}."
-        game.announce("Security Report", message)
-        game.add_note(message)
+        game.announce("Security Report", message, note=True)
 
 
 SHUTTLE_DOOR = donut.ROOMS[donut.DEPARTURES_KEY].hallway
@@ -474,8 +471,7 @@ def _won(game, fight, how):
         outcome = "beaten and arrested" if threat["humanoid"] else "destroyed"
     _resolve(game, threat, f"{outcome} by you")
     message = f"You have {outcome} {threat['name']}."
-    game.alert("Threat Dealt With", message)
-    game.add_note(message)
+    game.alert("Threat Dealt With", message, note=True)
     if game.player_data["round"]["shuttle"]["state"] == "transit":
         _next_aboard(game)
 
@@ -539,8 +535,7 @@ def _next_aboard(game):
         if threat["hp"] <= 0:
             _resolve(game, threat, "brought down by the crew aboard the shuttle")
             message += " The rest of the crew bring it down."
-        game.alert("Crew Shuttle", message, kind="warning")
-        game.add_note(message)
+        game.alert("Crew Shuttle", message, kind="warning", note=True)
         if threat["fate"]:
             _next_aboard(game)
             return
@@ -559,8 +554,7 @@ def _host_jailed(game, member):
     _resolve(game, threat, "found out and jailed before it could strike")
     message = (f"{member['name']} ({member['job']}) was the {threat['type']} all along. "
                "They are being held for Central Command.")
-    game.announce("Threat Caught", message)
-    game.add_note(message)
+    game.announce("Threat Caught", message, note=True)
 
 
 @register_panel("incident_log", "Incident Log")

@@ -5,8 +5,8 @@ for the duration of a single request: advance the master clock, run one
 client action, then describe the screen to render.
 """
 
+import datetime
 import logging
-import time
 import uuid
 
 from space_online.game.maps import donut
@@ -29,6 +29,7 @@ from space_online.game.helper_methods.jail import (
     warrant_reason_text,
     warrants_enforced,
 )
+from space_online.game.helper_methods import game_clock
 from space_online.game.helper_methods.game_clock import (
     seconds_since_last_tick,
     advance,
@@ -48,15 +49,8 @@ from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, HAZARDS, 
 from space_online.game.helper_methods.health_bands import health_band, overall_health
 from space_online.game.helper_methods.combat import FIGHT_ACTIONS, fight_view, tick_fight
 from space_online.game.helper_methods.rounds import kill_player, round_over, shuttle_status, tick_round
-from space_online.game.helper_methods.power_constants import (
-    BATTERY_CRITICAL,
-    LOW_POWER_ALERT,
-    POWER_OUTAGE_ALERT,
-    calculate_discharge,
-    calculate_solar_charge,
-    system_online,
-)
-from space_online.game.helper_methods.lighting_helper import clamp_lighting_for_battery
+from space_online.game.helper_methods.power_constants import system_online
+from space_online.game.helper_methods.station_power import tick_power
 from space_online.game.helper_methods.oxygen_helper import (
     OXYGEN_WARNING_MESSAGES,
     OXYGEN_DEATH_TITLE,
@@ -67,7 +61,7 @@ from space_online.game.helper_methods.oxygen_helper import (
 )
 from space_online.game.helper_methods.alcohol_helper import apply_alcohol_tick
 from space_online.game.helper_methods.atmos import tick_atmos
-from space_online.game.helper_methods.engine import engine_output, tick_engine
+from space_online.game.helper_methods.engine import tick_engine
 from space_online.game.helper_methods.bombs import floor_label, tick_bombs
 from space_online.game.helper_methods.station_air import time_factor
 from space_online.game.helper_methods.ui_panels import (
@@ -77,6 +71,7 @@ from space_online.game.helper_methods.ui_panels import (
     default_ui_state,
 )
 from space_online.game.character_methods import character_sheet  # noqa: F401  (registers the character sheet panels)
+from space_online.game.helper_methods import smoking  # noqa: F401  (registers what a held cigarette and lighter do)
 from space_online.game.special_rooms.atmospherics import Atmospherics
 from space_online.game.special_rooms.bar import Bar
 from space_online.game.special_rooms.botany import Botany
@@ -94,10 +89,9 @@ from space_online.game.special_rooms.security import Security
 from space_online.game.special_rooms.botany import announce_planter_changes
 from space_online.game.special_rooms.bridge import tick_access_request
 from space_online.game.special_rooms.cargo import tick_cargo
-from space_online.game.special_rooms.engineering import set_system_level
 from space_online.game.special_rooms.quarters import tick_rest
 from space_online.game.special_rooms.service_window import tick_service_window
-from space_online.game.special_rooms.shared import add_note as shared_add_note, lighting_chrome
+from space_online.game.special_rooms.shared import lighting_chrome
 
 SPECIAL_ROOM_CLASSES = {
     "Bridge": Bridge,
@@ -143,7 +137,10 @@ FIGHT_GAME_ACTIONS = frozenset({"hands", "close_panel"})
 
 DEFAULT_TITLE = "Space Station Explorer"
 MAX_LOG_LINES = 200
+MAX_NOTES = 200
 LOG_NEW_SECONDS = 8
+# What an action or a panel raises on arguments or state it cannot use. It costs that action or panel, not the request.
+UNUSABLE_ERRORS = (KeyError, TypeError, ValueError, IndexError)
 
 logger = logging.getLogger(__name__)
 
@@ -173,12 +170,14 @@ class SpaceStationGame(PlayerMovementMixin):
 
     # --- Messages ----------------------------------------------------------
 
-    def alert(self, title, message, kind="info"):
-        """Add a line to the station log, which the screen shows beside the game."""
+    def alert(self, title, message, kind="info", note=None):
+        """Add a line to the station log, which the screen shows beside the game. note=True also records the message
+        as a note, and note="text" records that text instead."""
         self._messages.append((title, message, kind))
         log = self.player_data["log"]
         log.append({"at": get_elapsed_seconds(self.player_data), "title": title, "text": message, "kind": kind})
         del log[:-MAX_LOG_LINES]
+        self._record_note(message, note)
 
     def ask(self, title, message, buttons):
         """Queue a modal choice. buttons: (label, choice_handler_name or None, args)."""
@@ -192,17 +191,26 @@ class SpaceStationGame(PlayerMovementMixin):
             ],
         })
 
-    def announce(self, title, message, kind="info"):
-        """Log a station-wide announcement, which only gets through while the Communication Array is up."""
+    def announce(self, title, message, kind="info", note=None):
+        """Log a station-wide announcement, which only gets through while the Communication Array is up. Its note,
+        given as for alert, is recorded either way."""
         if system_online(self.player_data, "communication_array"):
             self.alert(title, message, kind)
+        self._record_note(message, note)
 
     def page(self, subject, text):
         """Send a message to the player's PDA."""
         send(self.player_data, subject, text)
 
     def add_note(self, text):
-        shared_add_note(self.player_data, text)
+        """Append a timestamped note, dropping the oldest once there are MAX_NOTES."""
+        notes = self.player_data["notes"]
+        notes.append({"timestamp": datetime.datetime.fromtimestamp(game_clock.now()).isoformat(), "text": text})
+        del notes[:-MAX_NOTES]
+
+    def _record_note(self, message, note):
+        if note:
+            self.add_note(message if note is True else note)
 
     def floor_here(self):
         """The items lying where the player is standing, as a list to add to or take from."""
@@ -234,6 +242,27 @@ class SpaceStationGame(PlayerMovementMixin):
         if top is not None and (expected_type is None or top["type"] == expected_type):
             self.ui["panels"].pop()
 
+    def run_gated(self, gate, action):
+        """Run action() and mark every panel it opens with gate: {"room": room key, "station": station mode}, the
+        station the player reached it through. None marks nothing, and a panel opened with a gate of its own keeps
+        it."""
+        before = list(self.ui["panels"])
+        try:
+            action()
+        finally:
+            if gate:
+                for panel in self.ui["panels"]:
+                    if not any(panel is old for old in before):
+                        panel.setdefault("gate", gate)
+
+    def _gate_holds(self, panel):
+        """Whether the player is still in the room a panel's gate names and may still work that station there. A
+        panel with no gate was not opened through a station, so nothing can close it this way."""
+        gate = panel.get("gate")
+        if gate is None:
+            return True
+        return self.location_key() == gate["room"] and self.current_room().station_allowed(gate["station"])
+
     def reset_view(self):
         """Clear overlays and room menus, e.g. after moving to another screen."""
         self.ui["panels"] = []
@@ -255,7 +284,7 @@ class SpaceStationGame(PlayerMovementMixin):
 
         for step in (
             lambda: tick_engine(self, delta_seconds),
-            lambda: self._tick_power(delta_seconds),
+            lambda: tick_power(self, delta_seconds),
             lambda: self.check_life_support_status(delta_seconds),
             lambda: apply_alcohol_tick(self.player_data, delta_seconds),
             lambda: tick_rest(self, delta_seconds),
@@ -288,48 +317,24 @@ class SpaceStationGame(PlayerMovementMixin):
     def _tick_npc_move(self, steps):
         """Advance NPCs `steps` steps at most once every NPC_MOVE_INTERVAL_SECONDS of real time."""
         clock = self.player_data["game_clock"]
-        now = time.time()
+        now = game_clock.now()
         if now - clock.get("last_npc_move_real", 0.0) >= NPC_MOVE_INTERVAL_SECONDS - 0.05:
             clock["last_npc_move_real"] = now
             for _ in range(steps):
                 step_crew(self)
                 step_threats(self)
 
-    def _tick_power(self, delta_seconds):
-        """Charge the battery from the solar array and the Combustion Engine and drain it by what the systems draw,
-        for the elapsed delta."""
-        power = self.player_data["station_power"]
-        net_change = (calculate_solar_charge(delta_seconds, power["solar_charging"])
-                      + engine_output(self.player_data["engine"]) * delta_seconds / 60
-                      - calculate_discharge(power["system_levels"], delta_seconds))
-
-        old_level = power["battery_level"]
-        new_level = max(0, min(100, old_level + net_change))
-        power["battery_level"] = new_level
-        clamp_lighting_for_battery(power)
-
-        if 0 < new_level <= BATTERY_CRITICAL < old_level:
-            self.alert("Low Power Warning", LOW_POWER_ALERT, kind="warning")
-        elif new_level <= 0 < old_level:
-            self.trigger_power_outage()
-
     def check_life_support_status(self, delta_seconds):
         """Apply what the air they breathe does to the player and the NPCs."""
         events = apply_oxygen_tick(self.player_data, self.station_crew, delta_seconds)
         for threshold in events["crossed_warnings"]:
-            self.alert("Oxygen Warning", OXYGEN_WARNING_MESSAGES[threshold], kind="warning")
-            self.add_note(f"Suffered {threshold}% oxygen damage due to life support failure.")
+            self.alert("Oxygen Warning", OXYGEN_WARNING_MESSAGES[threshold], kind="warning",
+                       note=f"Suffered {threshold}% oxygen damage due to life support failure.")
         if events["died"] and not kill_player(self, "died when the oxygen ran out"):
             self.alert(OXYGEN_DEATH_TITLE, OXYGEN_DEATH_MESSAGE, kind="error")
             apply_oxygen_death_state(self.player_data)
             self.add_note(OXYGEN_DEATH_NOTE)
             self.reset_view()
-
-    def trigger_power_outage(self):
-        """The battery is flat, and life support goes down with it."""
-        self.alert("Power Outage", POWER_OUTAGE_ALERT, kind="error")
-        self.add_note("CRITICAL: Station suffered complete power failure. Life support shut down.")
-        set_system_level(self, "life_support", 0)
 
     # --- Navigation -------------------------------------------------------------
 
@@ -545,9 +550,11 @@ class SpaceStationGame(PlayerMovementMixin):
             elif scope == "panel":
                 top = self.top_panel()
                 handler = PANEL_ACTIONS.get((top["type"], name)) if top else None
-                if handler is not None:
-                    handler(self, top, args)
-        except (KeyError, TypeError, ValueError, IndexError):
+                if top is not None and not self._gate_holds(top):
+                    self.close_panel()
+                elif handler is not None:
+                    self.run_gated(top.get("gate"), lambda: handler(self, top, args))
+        except UNUSABLE_ERRORS:
             logger.exception("Action %r failed", action)
             self.alert("Error", "That action could not be completed.", kind="error")
 
@@ -579,8 +586,7 @@ class SpaceStationGame(PlayerMovementMixin):
             return
         item = items.pop(index)
         add_to_inventory(self.player_data, item)
-        self.add_note(f"Picked up the {item['name']}.")
-        self.alert("Pick Up", f"You pick up the {format_inventory_label(item)}.")
+        self.alert("Pick Up", f"You pick up the {format_inventory_label(item)}.", note=f"Picked up the {item['name']}.")
 
     def _action_close_panel(self, args):
         self.close_panel()
@@ -602,11 +608,18 @@ class SpaceStationGame(PlayerMovementMixin):
     # --- View ------------------------------------------------------------------------
 
     def _panel_view(self):
-        """Context for the visible (top) panel; panels whose subject vanished auto-close."""
+        """Context for the visible (top) panel; panels whose subject vanished, whose gate no longer holds or that
+        cannot be drawn auto-close."""
         while self.ui["panels"]:
             state = self.ui["panels"][-1]
             definition = PANELS.get(state["type"])
-            context = definition["context"](self, state) if definition else None
+            context = None
+            if definition and self._gate_holds(state):
+                try:
+                    context = definition["context"](self, state)
+                except UNUSABLE_ERRORS:
+                    logger.exception("Panel %r could not be shown", state["type"])
+                    self.alert("Error", "That screen could not be shown.", kind="error")
             if context is None:
                 self.ui["panels"].pop()
                 continue

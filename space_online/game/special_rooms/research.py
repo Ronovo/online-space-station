@@ -126,9 +126,9 @@ class Research(SpecialRoomBase):
             self.game.alert("Research Lab", "You set the artifact down on the bench.")
             return
         player_data["credits"] += FINDERS_FEE
-        self.add_note(f"Left an artifact at the Research Lab for a {FINDERS_FEE}-credit finder's fee.")
         self.game.alert("Research Lab", f"You set the artifact down on the bench. Central Command pays you a "
-                                        f"finder's fee of {FINDERS_FEE} credits.")
+                                        f"finder's fee of {FINDERS_FEE} credits.",
+                        note=f"Left an artifact at the Research Lab for a {FINDERS_FEE}-credit finder's fee.")
 
     @room_action(station="artifact_section")
     def show_bench(self):
@@ -232,8 +232,7 @@ def file_analysis(game, state, args):
         message = (f"Central Command accepts your late analysis of the {artifact['name']} and pays you {reward} "
                    "credits, half the usual, as its duty was missed.")
     player_data["credits"] += reward
-    game.add_note(note)
-    game.alert("Artifact Bench", message)
+    game.alert("Artifact Bench", message, note=note)
 
 
 def _log(state, line):
@@ -308,8 +307,8 @@ def send_me(game, state, args):
     name = game.ship_map[key]["name"]
     game.player_data["location"] = donut.location_from_key(key)
     game.reset_view()
-    game.add_note(f"Teleported to the {name}.")
-    game.alert("Teleporter", f"The lab folds away, and you are standing in the {name}.")
+    game.alert("Teleporter", f"The lab folds away, and you are standing in the {name}.",
+               note=f"Teleported to the {name}.")
 
 
 @panel_action("teleporter")

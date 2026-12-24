@@ -39,10 +39,12 @@ from space_online.game.objects.items import (
     TRANSFER_VALVE_ID,
     _item_at,
     add_to_inventory,
+    examine_detail,
     format_inventory_label,
     get_item_definition,
     inventory_index,
     item_action,
+    item_use,
     remove_one_from_inventory,
     stack_into,
 )
@@ -142,8 +144,7 @@ def _crew_dies(game, npc):
     """Remove a crew member killed in a blast. One who was secretly a threat takes it with them."""
     game.station_crew.remove(npc)
     message = f"{npc['name']} ({npc['job']}) was killed in the blast."
-    game.announce("Explosion", message, kind="error")
-    game.add_note(message)
+    game.announce("Explosion", message, kind="error", note=True)
     for threat in game.player_data["threats"]:
         if threat["crew_name"] == npc["name"] and not threat["revealed"] and threat["fate"] is None:
             _resolve(game, threat, "killed by a bomb before it was found out")
@@ -167,8 +168,7 @@ def _hit_threats(game, size, where):
         else:
             _resolve(game, threat, "destroyed by a bomb")
             message = f"The blast destroys {threat['name']}."
-        game.announce("Explosion", message, kind="warning")
-        game.add_note(message)
+        game.announce("Explosion", message, kind="warning", note=True)
 
 
 def detonate(game, bomb, where):
@@ -194,8 +194,7 @@ def detonate(game, bomb, where):
     elif by_player:
         set_warrant(player_data, CRIME)
         message += " No threat is loose on the station, so it was unauthorized: there is a warrant out for you."
-    game.alert("Explosion", message, kind="error" if size != "Dud" else "warning")
-    game.add_note(message)
+    game.alert("Explosion", message, kind="error" if size != "Dud" else "warning", note=True)
     if size != "Dud":
         if where in HAZARD_ROOM_KEYS:
             start_hazard(game, where, "breach" if size == "Large" else "fire")
@@ -234,6 +233,12 @@ def floor_label(player_data, item):
     return label
 
 
+@examine_detail(BOMB_ID)
+def _gauges(bomb):
+    return "Its two tanks' gauges read " + " and ".join(
+        f"{gas_mix.pressure(mix, GAS_TANK['volume']):.1f} kPa" for mix in bomb["attributes"]["contents"]) + "."
+
+
 def _carried_bomb(game, uid):
     return next((item for item in game.player_data["inventory"] if item.get("uid") == uid), None)
 
@@ -256,7 +261,7 @@ def open_bomb_valve(game, uid):
     detonate(game, bomb, donut.location_key(game.player_data["location"]))
 
 
-@item_action("set_timer")
+@item_action("set_timer", offered=lambda bomb: bomb["attributes"]["goes_off_at"] is None)
 def _ask_timer(game, state, item):
     game.close_panel("item_actions")
     game.ask("Set Timer", "How long until the valve opens? Drop the bomb and walk away before then.",
@@ -271,16 +276,15 @@ def set_bomb_timer(game, uid, seconds):
         return
     _arm(game, bomb, seconds, game.player_data["name"])
     message = f"You set the bomb's timer. The valve opens in {seconds} seconds."
-    game.add_note(message)
-    game.alert("Transfer Valve Bomb", message, kind="warning")
+    game.alert("Transfer Valve Bomb", message, kind="warning", note=True)
 
 
-@item_action("disarm")
+@item_action("disarm", offered=lambda bomb: bomb["attributes"]["goes_off_at"] is not None)
 def _disarm(game, state, item):
     item["attributes"].update(goes_off_at=None, armed_by=None)
     game.close_panel("item_actions")
-    game.add_note("Disarmed a transfer valve bomb.")
-    game.alert("Transfer Valve Bomb", "You stop the timer. The bomb is safe until someone arms it again.")
+    game.alert("Transfer Valve Bomb", "You stop the timer. The bomb is safe until someone arms it again.",
+               note="Disarmed a transfer valve bomb.")
 
 
 def _plant_bomb(game, threat):
@@ -326,6 +330,13 @@ def transfer_valve_panel(game, state):
                    "armed": bomb["attributes"]["goes_off_at"] is not None} for index, bomb in bombs],
         "feedback": current_feedback(state),
     }
+
+
+@item_use(TRANSFER_VALVE_ID)
+@item_use(BOMB_ID)
+def _open_transfer_valve_panel(game, state, item):
+    game.close_panel("item_actions")
+    game.open_panel("transfer_valve")
 
 
 @panel_action("transfer_valve")

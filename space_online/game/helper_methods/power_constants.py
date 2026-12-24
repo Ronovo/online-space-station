@@ -89,9 +89,9 @@ def battery_band(level):
 SOLAR_CHARGE_RATE = 0.7
 
 
-def calculate_discharge(system_levels, elapsed_seconds, rates=SYSTEM_POWER_RATES):
+def calculate_discharge(system_levels, delta_seconds, rates=SYSTEM_POWER_RATES):
     """Return total battery discharge (% of capacity) for the elapsed interval."""
-    minutes = elapsed_seconds / 60
+    minutes = delta_seconds / 60
     total = 0.0
     for system, base_rate in rates.items():
         level = system_levels.get(system, 0)
@@ -100,8 +100,8 @@ def calculate_discharge(system_levels, elapsed_seconds, rates=SYSTEM_POWER_RATES
     return total
 
 
-def calculate_solar_charge(elapsed_seconds, solar_charging):
+def calculate_solar_charge(delta_seconds, solar_charging):
     """Return solar charge (% of capacity) for the elapsed interval."""
     if not solar_charging:
         return 0.0
-    return (elapsed_seconds / 60) * SOLAR_CHARGE_RATE
+    return (delta_seconds / 60) * SOLAR_CHARGE_RATE

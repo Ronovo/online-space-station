@@ -136,8 +136,7 @@ def burst_if_over(game, container, spec, name):
     container["mix"] = gas_mix.empty_mix()
     message = (f"{name} ruptures with a bang at {gas_mix.pressure(mix, spec['volume']):.0f} kPa. Its gas is lost."
                f"{blast_hurts(game, ATMOSPHERICS_KEY)}")
-    game.alert("Atmospherics", message, kind="warning")
-    game.add_note(message)
+    game.alert("Atmospherics", message, kind="warning", note=True)
     start_hazard(game, ATMOSPHERICS_KEY, kind)
     return True
 
@@ -179,8 +178,7 @@ def _tick_chamber(game, seconds):
         return
     chamber["lit"], chamber["peak"] = False, None
     message = f"The burn is over. It peaked at {peak['temp']:.0f} K and {peak['pressure']:.1f} kPa."
-    game.alert("Combustion Chamber", message)
-    game.add_note(message)
+    game.alert("Combustion Chamber", message, note=True)
 
 
 def tick_atmos(game, delta_seconds):

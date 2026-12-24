@@ -76,8 +76,7 @@ def hack_door(game, room_key):
     set_warrant(player_data, "Breaking and entering")
     message = (f"You short the lock on the {donut.ROOMS[room_key].name} door, and it slides open. "
                "The door logs the break-in: there is a warrant out for you.")
-    game.alert("Door Hacked", message, kind="warning")
-    game.add_note(message)
+    game.alert("Door Hacked", message, kind="warning", note=True)
 
 
 def can_player_arrest(player_data):
@@ -216,8 +215,7 @@ def resolve_fine_with_guard(
                 f"Reason: {reason}"
             )
         )
-        game.alert("Fine Paid", message)
-        game.add_note(f"{name} paid a {amount:.0f}-credit fine ({reason}).")
+        game.alert("Fine Paid", message, note=f"{name} paid a {amount:.0f}-credit fine ({reason}).")
         return "paid"
 
     return _jail_for_fine(
@@ -550,11 +548,7 @@ def resolve_player_arrest_choice(game, crew_name, choice, place, bribe_amount):
             "Let Go",
             f"You look the other way. {name} slips you {bribe_amount} credits and hurries off.\n"
             "Their warrant has been quietly cleared.",
-        )
-        game.add_note(
-            f"Accepted a {bribe_amount}-credit bribe from {name}, "
-            "cleared their warrant, and let them go."
+            note=f"Accepted a {bribe_amount}-credit bribe from {name}, cleared their warrant, and let them go.",
         )
     else:
-        game.alert("Let Go", text["let_go_plain"].format(**fields))
-        game.add_note(text["let_go_note"].format(**fields))
+        game.alert("Let Go", text["let_go_plain"].format(**fields), note=text["let_go_note"].format(**fields))

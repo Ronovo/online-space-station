@@ -5,6 +5,7 @@ from helpers import (
     board_shuttle,
     buttons,
     crew,
+    fix_random,
     go,
     last_message,
     menu_widgets,
@@ -284,24 +285,25 @@ def test_departures_is_by_the_junction_and_says_where_the_shuttle_is():
     assert game.view()["screen"]["grid"][1][0] == {"label": "Departures", "action": "game.enter_room",
                                                    "args": {"room_key": DEPARTURES_KEY}}
     game.perform("game.enter_room", {"room_key": DEPARTURES_KEY})
-    assert buttons(game) == [("No shuttle has been called. The Captain calls it from the Bridge.", None)]
+    assert buttons(game) == [("No shuttle has been called. The Captain calls it from the Bridge.", None),
+                             ("Vending Machine", "room.vending_machine")]
     game.perform("room.board", {})
     assert not game.player_data["round"]["aboard"]
     at(game, CALL_AT)
-    assert buttons(game) == [("Shuttle docks in 5m 0s", None)]
+    assert buttons(game) == [("Shuttle docks in 5m 0s", None), ("Vending Machine", "room.vending_machine")]
 
 
 def test_board_the_shuttle_joins_the_lounge_menu_only_once_the_shuttle_is_in():
     game = in_departures(shift())
-    assert [action for _, action in buttons(game)] == [None]
+    assert [action for _, action in buttons(game)] == [None, "room.vending_machine"]
     at(game, CALL_AT)
-    assert [action for _, action in buttons(game)] == [None]
+    assert [action for _, action in buttons(game)] == [None, "room.vending_machine"]
     docked(game)
-    assert [action for _, action in buttons(game)] == [None, "room.board"]
+    assert [action for _, action in buttons(game)] == [None, "room.board", "room.vending_machine"]
 
 
 def test_the_crew_board_as_the_shuttle_comes_and_the_jailed_are_marched_aboard(monkeypatch):
-    monkeypatch.setattr(npc_movement.random, "random", lambda: 0.99)
+    fix_random(monkeypatch, npc_movement, roll=0.99)
     game = in_departures(shift())
     chef, assistant, miner = (crew(game, job) for job in ("Chef", "Staff Assistant", "Miner"))
     at(game, CALL_AT)
@@ -329,7 +331,8 @@ def test_boarding_the_docked_shuttle_and_riding_it_to_central_command():
     game = docked(in_departures(shift()))
     assert last_message(game) == ("Crew Shuttle", "The crew shuttle has docked at Departures. It leaves in 2m 0s. "
                                                   "Board it there.")
-    assert buttons(game) == [("Shuttle leaves in 2m 0s", None), ("Board the Shuttle", "room.board")]
+    assert buttons(game) == [("Shuttle leaves in 2m 0s", None), ("Board the Shuttle", "room.board"),
+                             ("Vending Machine", "room.vending_machine")]
     game.perform("room.board", {})
     screen = game.view()["screen"]
     assert (screen["title"], screen["heading"]) == ("Crew Shuttle", "Crew Shuttle Common Area")
@@ -695,7 +698,7 @@ def test_after_launch_the_player_can_unstrap_and_walk_the_sections_but_not_step_
 
 def talking(monkeypatch, job=ASSISTANT):
     """Aboard with the whole crew in the seats. The first crew member who hasn't spoken is the one who does."""
-    monkeypatch.setattr(shuttle_talk.random, "choice", lambda options: options[0])
+    fix_random(monkeypatch, shuttle_talk)
     game = aboard(job)
     seat(*game.station_crew)
     return game

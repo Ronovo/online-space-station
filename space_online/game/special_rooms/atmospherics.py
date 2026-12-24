@@ -132,9 +132,9 @@ class Atmospherics(SpecialRoomBase):
             return
         atmos["valve_taken"] = True
         add_to_inventory(self.game.player_data, get_item_definition(TRANSFER_VALVE_ID))
-        self.game.add_note("Took the shift's Tank Transfer Valve from the tank rack.")
         self.game.alert("Tank Rack", "You take the shift's one Tank Transfer Valve from the rack. The fabricator in "
-                                     "Engineering makes more.")
+                                     "Engineering makes more.",
+                        note="Took the shift's Tank Transfer Valve from the tank rack.")
 
     @room_action(station="atmospherics_station")
     def show_test_range(self):
@@ -596,5 +596,4 @@ def vent(game, state, args):
 def confirm_vent(game):
     vent_station(game.player_data)
     message = "You vent the station's air to space. The pump starts refilling it from the reservoir."
-    game.add_note("Vented the station's air to space.")
-    game.alert("Air Monitor", message, kind="warning")
+    game.alert("Air Monitor", message, kind="warning", note="Vented the station's air to space.")

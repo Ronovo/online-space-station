@@ -41,7 +41,7 @@ from space_online.game.special_rooms import shuttle
 
 
 def dice(monkeypatch, value):
-    monkeypatch.setattr(jail.random, "random", lambda: value)
+    fix_random(monkeypatch, jail, roll=value)
 
 
 def test_a_jailed_crew_member_reads_as_away():
@@ -212,8 +212,7 @@ def test_only_security_is_offered_an_arrest_of_someone_wanted():
 def offered(monkeypatch, bribe, place="hall"):
     game = new_game("Security", "Security Guard")
     rolls = iter([0.0 if bribe else 0.99])
-    monkeypatch.setattr(jail.random, "random", lambda: next(rolls))
-    monkeypatch.setattr(jail.random, "randint", lambda low, high: 20)
+    fix_random(monkeypatch, jail, random=lambda: next(rolls), randint=lambda low, high: 20)
     doctor = crew(game, "Doctor")
     doctor.update(warrant=True, warrant_reason="Theft")
     assert offer_player_arrest_choice(game, doctor, place=place)
@@ -286,8 +285,7 @@ def test_a_guard_cannot_reach_a_player_who_is_off_the_station_floor():
 
 
 def bribe_offered(monkeypatch, game, member):
-    monkeypatch.setattr(jail.random, "random", lambda: 0.0)
-    monkeypatch.setattr(jail.random, "randint", lambda low, high: 20)
+    fix_random(monkeypatch, jail, randint=lambda low, high: 20)
     assert offer_player_arrest_choice(game, member)
     return game.ui["choices"][-1]["buttons"][1]["args"]["bribe_amount"] is not None
 
@@ -418,15 +416,14 @@ def watch(game):
 def test_a_tell_only_ever_points_at_a_real_host(monkeypatch):
     game = go(aboard(mode=ANTAGONIST), "command")
     chef, doctor = seated(game, "Chef", "Doctor")
-    monkeypatch.setattr(shuttle.random, "choice", lambda options: options[0])
 
-    monkeypatch.setattr(shuttle.random, "random", lambda: 0.0)
+    fix_random(monkeypatch, shuttle)
     game.player_data["threats"] = []
     assert watch(game) == ("Watch the Passengers", shuttle.ODD_LINES[0].format(name=doctor["name"]))
     game.player_data["threats"] = [hidden_threat(chef)]
     assert watch(game) == ("Watch the Passengers", shuttle.TELLS[0].format(name=chef["name"]))
 
-    monkeypatch.setattr(shuttle.random, "random", lambda: shuttle.TELL_CHANCE)
+    fix_random(monkeypatch, shuttle, roll=shuttle.TELL_CHANCE)
     assert watch(game) == ("Watch the Passengers", shuttle.INNOCENT_LINES[0].format(name=doctor["name"]))
     doctor["location"] = security_room_location()
     assert watch(game) == ("Watch the Passengers", shuttle.INNOCENT_LINES[0].format(name=chef["name"]))

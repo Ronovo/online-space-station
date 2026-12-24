@@ -348,8 +348,11 @@ class MedBay(SpecialRoomBase):
             if value > 0:
                 injury_details.append(f"{damage_type.title()} ({value:.0f}% → 0%)")
 
-        self.game.alert("Medical Treatment", healing_report)
-        self.add_note(f"Received advanced medical treatment at MedBay Station. Healed: {', '.join(injury_details)}")
+        self.game.alert(
+            "Medical Treatment",
+            healing_report,
+            note=f"Received advanced medical treatment at MedBay Station. Healed: {', '.join(injury_details)}",
+        )
 
     @room_action(station="medbay_station")
     def show_crew_vitals(self):
@@ -484,5 +487,4 @@ def treat(game, state, args):
     if duty is not None:
         finish_duty(game, duty, note, message)
         return
-    game.add_note(note)
-    game.alert("Treatment", message)
+    game.alert("Treatment", message, note=note)

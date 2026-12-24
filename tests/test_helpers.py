@@ -1,9 +1,11 @@
+import datetime
+
 import pytest
 
-from helpers import new_game
+from helpers import fix_random, new_game
 from space_online.game.character_methods import character_creation
 from space_online.game.character_methods.character_creation import NPC_NAMES, new_shift
-from space_online.game.helper_methods import ui_panels
+from space_online.game.helper_methods import game_clock
 from space_online.game.helper_methods.alcohol_helper import fall_chance, sober_up_cost, stumble_chance
 from space_online.game.helper_methods.door_control import ACCESS_ERROR, toggle_door_lock
 from space_online.game.helper_methods.game_clock import format_elapsed
@@ -126,7 +128,7 @@ def test_durations_read_largest_unit_first(seconds, shown):
 
 def test_feedback_shows_until_its_time_is_up(monkeypatch):
     now = 1000.0
-    monkeypatch.setattr(ui_panels.time, "time", lambda: now)
+    monkeypatch.setattr(game_clock, "now", lambda: now)
     state = {}
     assert current_feedback(state) is None
     set_feedback(state, "Bought 1 share.", seconds=3)
@@ -139,8 +141,25 @@ def test_feedback_shows_until_its_time_is_up(monkeypatch):
 def test_feedback_without_a_time_limit_stays(monkeypatch):
     state = {}
     set_feedback(state, "Pick a seed.", seconds=None)
-    monkeypatch.setattr(ui_panels.time, "time", lambda: 10 ** 12)
+    monkeypatch.setattr(game_clock, "now", lambda: 10 ** 12)
     assert current_feedback(state)["text"] == "Pick a seed."
+
+
+def test_one_clock_times_the_tick_the_feedback_and_the_notes(monkeypatch):
+    now = datetime.datetime(2026, 12, 23, 16, 5, 9, 250000).timestamp()
+    monkeypatch.setattr(game_clock, "now", lambda: now)
+    game = new_game()
+    clock = game.player_data["game_clock"]
+    state = {}
+    set_feedback(state, "Saved.", seconds=3)
+    now += 2
+    game.tick()
+    game.add_note("Checked the time.")
+    assert (clock["elapsed_seconds"], clock["last_real_time"], clock["last_npc_move_real"]) == (2, now, now)
+    assert (current_feedback(state)["text"], game.player_data["notes"][-1]["timestamp"]) == (
+        "Saved.", "2026-12-23T16:05:11.250000")
+    now += 1
+    assert current_feedback(state) is None
 
 
 def test_doors_lock_and_unlock_for_the_jobs_allowed_to():
@@ -178,6 +197,6 @@ def test_oxygen_recovers_by_itself_only_down_to_the_doctor_floor(before, after):
 
 
 def test_no_crew_member_shares_the_players_name(monkeypatch):
-    monkeypatch.setattr(character_creation.random, "choice", lambda names: names[0])
+    fix_random(monkeypatch, character_creation)
     player = new_shift(NPC_NAMES[0], "Staff Assistant")
     assert NPC_NAMES[0] not in [npc["name"] for npc in player["station_crew"]]

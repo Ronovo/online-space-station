@@ -184,9 +184,7 @@ def _hop_needs(game):
 def _window_needs(game):
     """What the crew member across the service window has asked the player's side for."""
     player_data = game.player_data
-    side = next((side for side, details in SIDES.items() if details.job == player_data["job"]), None)
-    if side is None:
-        return {}
+    side = next(side for side, details in SIDES.items() if details.job == player_data["job"])
     asking = other_side(side)
     return {f"window:{ingredient}": ("Service Window", f"The {SIDES[asking].job} asks for {amount} {ingredient} at "
                                                        "the service window.")
@@ -328,8 +326,7 @@ def send_broadcast(game, state, args):
     elif not system_online(game.player_data, "communication_array"):
         set_feedback(state, "The Communication Array is down. Nothing goes out.", "red")
     else:
-        game.announce("Captain's Broadcast", text)
-        game.add_note(f"Broadcast to the station: {text}")
+        game.announce("Captain's Broadcast", text, note=f"Broadcast to the station: {text}")
         set_feedback(state, "Broadcast sent.")
 
 
