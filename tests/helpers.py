@@ -67,7 +67,7 @@ def act(client, **payload):
     return client.post("/api/act", json=payload, headers={"X-CSRF-Token": CSRF})
 
 
-def register(client, username="pilot", password="hunter22"):
+def register(client, username="pilot", password="hunter-22"):
     return post(client, "/register", username=username, password=password, confirm_password=password,
                 question=QUESTION, answer="rex")
 
@@ -78,7 +78,7 @@ def start_round(client, name="Ada", job="Staff Assistant", mode=PEACEFUL):
 
 def user_id(app):
     with app.app_context():
-        return db.get_user_by_name("pilot")["id"]
+        return db.get_db().execute("SELECT id FROM users WHERE username = 'pilot'").fetchone()["id"]
 
 
 def load(app):

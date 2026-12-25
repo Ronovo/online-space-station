@@ -2,22 +2,19 @@
 
 import hashlib
 import os
-import secrets
 
 from flask import (
     Flask,
-    abort,
     flash,
     jsonify,
     redirect,
     render_template,
     request,
     send_from_directory,
-    session,
     url_for,
 )
 from markupsafe import Markup
-from ronovo_portfolio_auth import portfolio_sso
+from ronovo_portfolio_auth import portfolio_sso, web_session
 
 from space_online.game.character_methods.character_creation import (
     JOBS,
@@ -44,39 +41,19 @@ from space_online.game.helper_methods.rounds import ANTAGONIST, CAREER, MODE_DES
 from space_online.game.helper_methods.ui_panels import default_ui_state
 from space_online.game.main import SpaceStationGame
 from space_online.webapp import auth, db
-from space_online.webapp.auth import login_required
+from space_online.webapp.auth import current_account, login_required
 from space_online.webapp.wiki import wiki
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 COVERAGE_DIR = os.path.join(ROOT, "coverage")
 
 
-def _load_secret_key(instance_path):
-    """SPACE_ONLINE_SECRET_KEY env var, else a key generated once into the instance folder."""
-    env_key = os.environ.get("SPACE_ONLINE_SECRET_KEY")
-    if env_key:
-        return env_key
-    os.makedirs(instance_path, exist_ok=True)
-    key_path = os.path.join(instance_path, "secret_key")
-    if not os.path.exists(key_path):
-        with open(key_path, "w", encoding="utf-8") as f:
-            f.write(secrets.token_hex(32))
-    with open(key_path, encoding="utf-8") as f:
-        return f.read().strip()
-
-
 def create_app(test_config=None):
     app = Flask(__name__, instance_path=os.path.join(ROOT, "instance"))
-    app.config.update(
-        DATABASE=os.path.join(app.instance_path, "space_online.sqlite3"),
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES") == "1",
-    )
+    app.config["DATABASE"] = os.path.join(app.instance_path, "space_online.sqlite3")
     if test_config:
         app.config.update(test_config)
-    if not app.config.get("SECRET_KEY"):
-        app.config["SECRET_KEY"] = _load_secret_key(app.instance_path)
+    web_session.configure(app, "space_online", app.instance_path)
 
     app.teardown_appcontext(db.close_db)
     os.makedirs(os.path.dirname(app.config["DATABASE"]), exist_ok=True)
@@ -86,20 +63,8 @@ def create_app(test_config=None):
     return app
 
 
-def _csrf_token():
-    if "csrf_token" not in session:
-        session["csrf_token"] = secrets.token_hex(16)
-    return session["csrf_token"]
-
-
 def _csrf_field():
-    return Markup('<input type="hidden" name="csrf_token" value="{}">').format(_csrf_token())
-
-
-def _check_csrf():
-    sent = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
-    if not sent or not secrets.compare_digest(sent.encode("utf-8"), session.get("csrf_token", "").encode("utf-8")):
-        abort(400, description="Invalid or missing CSRF token. Reload the page and try again.")
+    return Markup('<input type="hidden" name="csrf_token" value="{}">').format(web_session.csrf_token())
 
 
 def _run_game(user_id, action=None, args=None):
@@ -136,16 +101,17 @@ def _render_screen(view):
 def _register_routes(app):
     @app.context_processor
     def inject_globals():
-        return {"csrf_token": _csrf_token, "csrf_field": _csrf_field, "current_user": session.get("username"),
-                "portfolio": portfolio_sso.enabled(),
-                "portfolio_url": portfolio_sso.portfolio_url() if portfolio_sso.enabled() else ""}
+        account = current_account()
+        return {"csrf_token": web_session.csrf_token, "csrf_field": _csrf_field,
+                "current_user": account and account.username, "portfolio": portfolio_sso.enabled(),
+                "portfolio_url": portfolio_sso.portfolio_url()}
 
     # The portfolio login callback is posted by the portfolio, so it carries no CSRF token. Its signed login token
     # and the state cookie set by /sso/login are what prove it.
     @app.before_request
     def protect_posts():
         if request.method == "POST" and request.endpoint != "sso_callback":
-            _check_csrf()
+            web_session.check_csrf()
 
     auth.register_routes(app)
 
@@ -159,7 +125,7 @@ def _register_routes(app):
     @app.route("/")
     @login_required
     def home():
-        save, updated_at = db.load_save(session["user_id"])
+        save, updated_at = db.load_save(current_account().id)
         save = save or empty_save()
         career = save["career"]
         unlocked = unlocked_jobs(career) if career else []
@@ -190,7 +156,7 @@ def _register_routes(app):
             error = change(save)
             return error, save, default_ui_state() if round_changes and error is None else ui_state
 
-        error = db.update_character(session["user_id"], run, default=(empty_save(), default_ui_state()))
+        error = db.update_character(current_account().id, run, default=(empty_save(), default_ui_state()))
         if error:
             flash(error, "error")
         return error is None
@@ -270,7 +236,7 @@ def _register_routes(app):
     @app.route("/round/summary")
     @login_required
     def round_summary():
-        save, _ = db.load_save(session["user_id"])
+        save, _ = db.load_save(current_account().id)
         if not save or not save["summary"]:
             return redirect(url_for("home"))
         career = save["career"]
@@ -284,14 +250,14 @@ def _register_routes(app):
         if request.form.get("confirm") != "yes":
             flash("Tick the confirmation box to delete your career.", "error")
             return redirect(url_for("home"))
-        db.delete_character(session["user_id"])
+        db.delete_character(current_account().id)
         flash("Your career and any round in progress have been deleted.", "info")
         return redirect(url_for("home"))
 
     @app.route("/play")
     @login_required
     def play():
-        view, endpoint = _run_game(session["user_id"])
+        view, endpoint = _run_game(current_account().id)
         if endpoint:
             return redirect(url_for(endpoint))
         html, initial = _render_screen(view)
@@ -304,7 +270,7 @@ def _register_routes(app):
         if not isinstance(payload, dict):
             payload = {}
         action = payload.get("action")
-        view, endpoint = _run_game(session["user_id"], None if action == "tick" else action, payload.get("args"))
+        view, endpoint = _run_game(current_account().id, None if action == "tick" else action, payload.get("args"))
         if endpoint:
             return jsonify({"redirect": url_for(endpoint)})
 

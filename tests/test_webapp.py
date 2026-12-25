@@ -2,8 +2,9 @@ import json
 import re
 
 import pytest
+from ronovo_portfolio_auth.accounts import PASSWORD_RULE, USERNAME_RULE
 
-from helpers import CSRF, QUESTION, act, load, post, register, set_csrf, start_round
+from helpers import CSRF, QUESTION, act, load, post, register, set_csrf, start_round, user_id
 from space_online import webapp
 from space_online.game.character_methods.character_creation import (
     JOBS,
@@ -50,17 +51,18 @@ def test_every_form_in_the_lobby_carries_the_csrf_token(client):
 def test_the_account_forms_hold_a_field_to_what_the_server_takes(client):
     page = client.get("/register").data.decode()
     assert 'name="username" value="" autocomplete="username"' in page
-    assert re.search(r'name="username"[^>]*minlength="3" maxlength="32"\s+pattern="\[A-Za-z0-9_.\\-\]\{3,32\}"', page)
+    assert re.search(r'name="username"[^>]*minlength="3" maxlength="20"\s+pattern="\[A-Za-z0-9_\\-\]\{3,20\}"', page)
     for name in ("password", "confirm_password"):
-        assert re.search(rf'name="{name}"[^>]*minlength="6" maxlength="128" required>', page), name
-    assert post(client, "/register", username="ab", password="hunter22", confirm_password="hunter22",
+        assert re.search(rf'name="{name}"[^>]*minlength="8" maxlength="128" required>', page), name
+    assert post(client, "/register", username="ab", password="hunter-22", confirm_password="hunter-22",
                 question=QUESTION, answer="rex").status_code == 200
     register(client)
     client.post("/logout", data={"csrf_token": CSRF})
     reset = post(client, "/reset-password", username="pilot").data.decode()
     for name in ("password", "confirm_password"):
-        assert re.search(rf'name="{name}"[^>]*minlength="6" maxlength="128" required>', reset), name
+        assert re.search(rf'name="{name}"[^>]*minlength="8" maxlength="128" required>', reset), name
     assert "<label>New Password" in reset and "<label>Confirm New Password" in reset
+    assert USERNAME_RULE in page and PASSWORD_RULE in page and PASSWORD_RULE in reset
     assert "<label>Password" in page and "<label>Confirm Password" in page
 
 
@@ -83,31 +85,31 @@ def test_register_logs_in_and_goes_to_the_lobby(client):
 def test_register_rejects_invalid_username(client):
     response = register(client, username="x")
     assert response.status_code == 200
-    assert b"Usernames are 3-32 characters" in response.data
+    assert USERNAME_RULE.encode() in response.data
 
 
 def test_register_rejects_mismatched_passwords(client):
-    response = post(client, "/register", username="pilot", password="hunter22", confirm_password="other22")
+    response = post(client, "/register", username="pilot", password="hunter-22", confirm_password="other-22")
     assert b"Passwords do not match." in response.data
 
 
 def test_register_rejects_taken_username(client, app):
     register(client)
     response = register(app.test_client(), username="PILOT")
-    assert b"That username is already taken." in response.data
+    assert b"That username is taken." in response.data
 
 
 def test_login_with_wrong_password_fails(client):
     register(client)
     post(client, "/logout")
     response = post(client, "/login", username="pilot", password="wrong-password")
-    assert b"Incorrect username or password." in response.data
+    assert b"Wrong username or password." in response.data
 
 
 def test_login_and_logout(client):
     register(client)
     post(client, "/logout")
-    response = post(client, "/login", username="pilot", password="hunter22")
+    response = post(client, "/login", username="pilot", password="hunter-22")
     assert response.headers["Location"].endswith("/")
     response = post(client, "/logout")
     assert response.headers["Location"].endswith("/login")
@@ -115,8 +117,8 @@ def test_login_and_logout(client):
 
 
 def test_post_without_csrf_token_is_rejected(client):
-    response = client.post("/register", data={"username": "pilot", "password": "hunter22",
-                                             "confirm_password": "hunter22"})
+    response = client.post("/register", data={"username": "pilot", "password": "hunter-22",
+                                             "confirm_password": "hunter-22"})
     assert response.status_code == 400
 
 
@@ -190,18 +192,8 @@ def test_progress_persists_across_logins(client):
     register(client)
     start_round(client, name="Persistent Pat")
     post(client, "/logout")
-    post(client, "/login", username="pilot", password="hunter22")
+    post(client, "/login", username="pilot", password="hunter-22")
     assert b"Persistent Pat" in client.get("/").data
-
-
-def test_a_secret_key_is_made_once_and_kept(tmp_path, monkeypatch):
-    monkeypatch.delenv("SPACE_ONLINE_SECRET_KEY", raising=False)
-    folder = str(tmp_path / "instance")
-    key = webapp._load_secret_key(folder)
-    assert len(key) == 64
-    assert webapp._load_secret_key(folder) == key
-    monkeypatch.setenv("SPACE_ONLINE_SECRET_KEY", "from the shell")
-    assert webapp._load_secret_key(folder) == "from the shell"
 
 
 def test_the_app_runs_on_its_own_settings(tmp_path, monkeypatch):
@@ -220,15 +212,14 @@ def test_five_wrong_passwords_lock_the_username(client):
     post(client, "/logout")
     for _ in range(5):
         post(client, "/login", username="pilot", password="wrong-password")
-    response = post(client, "/login", username="pilot", password="hunter22")
+    response = post(client, "/login", username="pilot", password="hunter-22")
     assert b"Too many wrong passwords. Wait a minute and try again." in response.data
 
 
-def test_register_shows_its_form_and_explains_a_short_password(client):
-    assert client.get("/register").status_code == 200
+def test_register_explains_a_password_the_rule_refuses(client):
     response = post(client, "/register", username="pilot", password="abc", confirm_password="abc",
                     question=QUESTION, answer="rex")
-    assert b"Passwords must be 6-128 characters." in response.data
+    assert f'error">{PASSWORD_RULE}</' in response.data.decode()
 
 
 def test_the_reset_form_starts_by_asking_for_the_username(client):
@@ -242,7 +233,7 @@ def test_a_reset_needs_a_usable_new_password(client, app):
     register(client)
     response = post(app.test_client(), "/reset-password", username="pilot", answer="rex", password="abc",
                     confirm_password="abc")
-    assert b"Passwords must be 6-128 characters." in response.data
+    assert f'error">{PASSWORD_RULE}</' in response.data.decode()
 
 
 def test_the_single_round_form_lists_every_job_by_department(client):
@@ -334,24 +325,17 @@ def test_the_coverage_reports_are_served_from_their_folder(client, monkeypatch, 
         assert get(path)[0] == 404, path
 
 
-def test_a_portfolio_account_links_to_one_user_only(app):
-    with app.app_context():
-        first = db.create_user("first", "hash")
-        second = db.create_user("second", "hash")
-        assert db.link_portfolio(first, "7")
-        assert not db.link_portfolio(second, "7")
-        assert db.get_user_by_portfolio("7")["id"] == first
+def test_an_account_with_no_save_starts_from_the_default_when_one_is_given(client, app):
+    register(client)
 
-
-def test_an_account_with_no_save_starts_from_the_default_when_one_is_given(app):
     def name_it(save, ui_state):
         return "named", {**save, "career": "Ada"}, ui_state
 
     with app.app_context():
-        user_id = db.create_user("pilot", "hash")
-        assert (db.update_character(user_id, name_it), db.load_save(user_id)) == (None, (None, None))
-        assert db.update_character(user_id, name_it, default=({"career": None}, {})) == "named"
-        assert db.load_save(user_id)[0] == {"career": "Ada"}
+        account_id = user_id(app)
+        assert (db.update_character(account_id, name_it), db.load_save(account_id)) == (None, (None, None))
+        assert db.update_character(account_id, name_it, default=({"career": None}, {})) == "named"
+        assert db.load_save(account_id)[0] == {"career": "Ada"}
 
 
 def test_a_failed_update_leaves_the_character_as_it_was(client, app):
@@ -363,10 +347,9 @@ def test_a_failed_update_leaves_the_character_as_it_was(client, app):
         raise RuntimeError("game crashed")
 
     with app.app_context():
-        user_id = db.get_user_by_name("pilot")["id"]
         with pytest.raises(RuntimeError):
-            db.update_character(user_id, crash)
-        assert db.update_character(user_id, lambda save, ui_state: (
+            db.update_character(user_id(app), crash)
+        assert db.update_character(user_id(app), lambda save, ui_state: (
             save["shift"]["credits"], save, ui_state)) == 1000
 
 

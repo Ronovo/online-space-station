@@ -1,24 +1,14 @@
 """SQLite storage: accounts and each account's single character save."""
 
+import contextlib
 import datetime
 import json
 import sqlite3
 
 from flask import current_app, g
+from ronovo_portfolio_auth import accounts
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    portfolio_sub TEXT UNIQUE,
-    security_question TEXT,
-    security_answer_hash TEXT,
-    reset_failures INTEGER NOT NULL DEFAULT 0,
-    reset_locked_until REAL NOT NULL DEFAULT 0
-);
-
 -- user_id is the primary key, so an account can never hold two characters.
 CREATE TABLE IF NOT EXISTS characters (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -53,70 +43,14 @@ def init_db(app):
     with app.app_context():
         db = get_db()
         db.execute("PRAGMA journal_mode = WAL")
-        db.executescript(SCHEMA)
+        db.executescript(accounts.SCHEMA + SCHEMA)
         close_db()
 
 
-def create_user(username, password_hash, portfolio_sub=None, question=None, answer_hash=None):
-    """Insert an account, with the security question that resets its password when it has one. Returns the new id,
-    or None if the username (or portfolio account) is taken."""
-    try:
-        cursor = get_db().execute(
-            "INSERT INTO users (username, password_hash, created_at, portfolio_sub, security_question, "
-            "security_answer_hash) VALUES (?, ?, ?, ?, ?, ?)",
-            (username, password_hash, _now(), portfolio_sub, question, answer_hash),
-        )
-    except sqlite3.IntegrityError:
-        return None
-    return cursor.lastrowid
-
-
-def get_user_by_name(username):
-    return get_db().execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-
-
-def get_user(user_id):
-    return get_db().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-
-
-def get_reset_user(username):
-    """An account that has a security question, with its reset bookkeeping, or None."""
-    return get_db().execute(
-        "SELECT * FROM users WHERE username = ? AND security_answer_hash IS NOT NULL", (username,)
-    ).fetchone()
-
-
-def count_reset_try(user_id, now):
-    """Counts one more reset try and returns the count so far, or None while resets are locked. It is one
-    statement, so tries sent at the same moment each get their own count."""
-    row = get_db().execute("""UPDATE users SET reset_failures = reset_failures + 1
-                              WHERE id = ? AND reset_locked_until <= ? RETURNING reset_failures""",
-                           (user_id, now)).fetchone()
-    return row[0] if row else None
-
-
-def lock_resets(user_id, until):
-    get_db().execute("UPDATE users SET reset_failures = 0, reset_locked_until = ? WHERE id = ?", (until, user_id))
-
-
-def set_password(user_id, password_hash):
-    get_db().execute(
-        "UPDATE users SET password_hash = ?, reset_failures = 0, reset_locked_until = 0 WHERE id = ?",
-        (password_hash, user_id),
-    )
-
-
-def get_user_by_portfolio(sub):
-    return get_db().execute("SELECT * FROM users WHERE portfolio_sub = ?", (sub,)).fetchone()
-
-
-def link_portfolio(user_id, sub):
-    """Links an account to a portfolio account. False when either one is already linked."""
-    try:
-        return get_db().execute("UPDATE users SET portfolio_sub = ? WHERE id = ? AND portfolio_sub IS NULL",
-                                (sub, user_id)).rowcount == 1
-    except sqlite3.IntegrityError:
-        return False
+@contextlib.contextmanager
+def connect():
+    """The request's connection, for the shared accounts module. Each statement commits by itself."""
+    yield get_db()
 
 
 def load_save(user_id):

@@ -5,7 +5,7 @@ accounts, where each account owns one career whose progress is saved on the serv
 
 ## Core Features
 
-- **Accounts**: Register with a username, a password and a security question; each account owns exactly one career. **Forgot password?** resets the password with the security answer and logs the account out of every other browser; five wrong answers lock resets for 15 minutes. A question can't be changed once it is set, and five wrong passwords in a row lock a username's logins for a minute.
+- **Accounts**: Register with a username (3-20 letters, numbers, `_` or `-`), a password (8-128 characters with at least one symbol) and a security question; each account owns exactly one career. **Forgot password?** resets the password with the security answer and logs the account out of every other browser; five wrong answers lock resets for 15 minutes. A question can't be changed once it is set, and five wrong passwords in a row lock a username's logins for a minute. At most 20 accounts can be made in any 10 minutes.
 - **Rounds**: Every round is one shift on the station, 15 to 45 minutes of play, and ends when the crew shuttle takes the crew to Central Command. The shift's clock only runs while the game is open, so it stands still while you are away
 - **Three modes**: A Career that climbs a ladder of jobs from Staff Assistant to Captain, and single rounds in any job, Peaceful or with antagonists
 - **Antagonists**: One to three per round, some hidden among the crew, raising the station alert from Green to Red until they are dealt with
@@ -358,7 +358,7 @@ Open http://127.0.0.1:5000, register an account, and start a career or a single 
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | Interface to bind. Use `0.0.0.0` so other machines on your network can connect. |
 | `PORT` | `5000` | Port to listen on. |
-| `SPACE_ONLINE_SECRET_KEY` | generated | Session signing key. If unset, one is generated once into `instance/secret_key`. |
+| `SPACE_ONLINE_SECRET_KEY` | generated | Session signing key. If unset, one is generated once into `instance/secret_key`. A login lasts 30 days. |
 | `SECURE_COOKIES` | Off | `1` marks the login cookie Secure, for a site served over HTTPS. |
 
 With `PORTFOLIO_SSO_URL` (the portfolio's address) and `PORTFOLIO_SSO_PUBLIC_KEY`
@@ -443,7 +443,7 @@ coverage-reports.json    This repo's entry for that page: its name and reports
 instance/                Created on first run: the database and secret key (not committed)
 docker/git-sync.sh       Updates the container from GitHub on start
 Dockerfile
-requirements.txt         Flask, PyJWT and ronovo-portfolio-auth (portfolio login, security questions, login lock)
+requirements.txt         Flask, PyJWT and ronovo-portfolio-auth (accounts, logins, portfolio login)
 requirements-dev.txt     Adds pytest and coverage
 package.json             The page scripts' test tools (Vitest, jsdom)
 ```

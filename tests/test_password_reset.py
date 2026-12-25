@@ -1,16 +1,16 @@
 from helpers import QUESTION, post, register
 
 
-def reset(client, username, answer, password="newpass1"):
+def reset(client, username, answer, password="new-pass1"):
     return post(client, "/reset-password", username=username, answer=answer, password=password,
                 confirm_password=password)
 
 
 def test_register_needs_a_listed_question_and_an_answer(client):
-    res = post(client, "/register", username="pilot", password="hunter22", confirm_password="hunter22",
+    res = post(client, "/register", username="pilot", password="hunter-22", confirm_password="hunter-22",
                question="Favorite color?", answer="blue")
     assert b"Pick a security question" in res.data
-    res = post(client, "/register", username="pilot", password="hunter22", confirm_password="hunter22",
+    res = post(client, "/register", username="pilot", password="hunter-22", confirm_password="hunter-22",
                question=QUESTION, answer="   ")
     assert b"Answer your security question" in res.data
 
@@ -23,7 +23,7 @@ def test_the_right_answer_sets_a_new_password(client):
     assert b"That answer is wrong" in reset(client, "pilot", "cat").data
     res = reset(client, "pilot", "  REX ")
     assert res.status_code == 302 and res.location.endswith("/login")
-    assert post(client, "/login", username="pilot", password="newpass1").status_code == 302
+    assert post(client, "/login", username="pilot", password="new-pass1").status_code == 302
 
 
 def test_wrong_answers_lock_resets(client):
@@ -43,15 +43,15 @@ def test_a_wrong_answer_leaves_the_password_as_it_was(client):
     register(client)
     post(client, "/logout")
     reset(client, "pilot", "cat")
-    assert b"Incorrect username or password." in post(client, "/login", username="pilot", password="newpass1").data
-    assert post(client, "/login", username="pilot", password="hunter22").status_code == 302
+    assert b"Wrong username or password." in post(client, "/login", username="pilot", password="new-pass1").data
+    assert post(client, "/login", username="pilot", password="hunter-22").status_code == 302
 
 
 def test_the_old_password_stops_working_after_a_reset(client):
     register(client)
     post(client, "/logout")
     reset(client, "pilot", "rex")
-    assert b"Incorrect username or password." in post(client, "/login", username="pilot", password="hunter22").data
+    assert b"Wrong username or password." in post(client, "/login", username="pilot", password="hunter-22").data
 
 
 def test_a_reset_ends_the_sessions_logged_in_with_the_old_password(app, client):

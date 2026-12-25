@@ -48,6 +48,6 @@ USER space
 VOLUME ["/app/instance"]
 EXPOSE 5000
 
-# One worker: with no SPACE_ONLINE_SECRET_KEY set, several workers would race to generate the key file.
+# One worker: each extra worker would count wrong passwords and new accounts on its own.
 ENTRYPOINT ["git-sync"]
 CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "space_online.webapp:create_app()"]
