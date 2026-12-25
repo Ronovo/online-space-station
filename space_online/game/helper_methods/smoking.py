@@ -2,7 +2,8 @@
 
 import random
 
-from space_online.game.objects.items import HAND_SIDES, get_item_definition, held_action, held_items, is_lit
+from space_online.game.helper_methods.item_actions import held_action
+from space_online.game.objects.items import HAND_SIDES, get_item_definition, held_items, is_lit
 from space_online.game.objects.smoking_items import CIGARETTE_ID, LIGHTER_ID, SMOKE_TASTES
 
 

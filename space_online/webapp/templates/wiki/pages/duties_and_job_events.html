@@ -1,6 +1,6 @@
 {% extends "wiki/page.html" %}
 {% import "wiki/_macros.html" as w with context %}
-{% set e = facts.events %}
+{% set e = facts.job_events %}
 {% set d = facts.duties %}
 {% block page %}
 <h2>Job events</h2>
@@ -30,10 +30,11 @@
 
 <h2>Duties</h2>
 <p>
-  Most job events put a duty on your board. The <b>Duties</b> button is on every screen, shows how many are open, and
-  opens what is waiting and how long each has left. Job events and duties go to the station log, not your PDA. You can have {{ d.MAX_OPEN_DUTIES }} at once, and no new one comes in while the board is
-  full. A duty left for {{ d.DUTY_EXPIRY_SECONDS // 60 }} minutes is missed, except a Crop Request for a plant still
-  growing. See {{ w.link("Botanist") }}.
+  Most job events put a duty on your board. The <b>Duties</b> button is on every screen except a fight, shows how
+  many are open, and opens what is waiting and how long each has left. Job events and duties go to the station log,
+  not your PDA. You can have {{ d.MAX_OPEN_DUTIES }} at once, and no new one comes in while the board is full. A
+  duty left for {{ d.DUTY_EXPIRY_SECONDS // 60 }} minutes is missed, except a Crop Request for a plant still growing.
+  See {{ w.link("Botanist") }}.
 </p>
 <ul>
   <li><b>Deliver</b>: bring an item to a crew member in their room and press <b>Deliver</b>. The button shows while
@@ -60,7 +61,7 @@
   <li>Compound, ore, supply and gas requests pay {{ e.ITEM_REQUEST_MIN_REWARD }}-{{ e.ITEM_REQUEST_MAX_REWARD }}
     credits.</li>
   <li>A bomb test pays the range bounty for its size:
-    {% for size, credits in facts.bombs.RANGE_BOUNTY.items() %}{{ size }} {{ credits }}{{ ", " if not loop.last }}{% endfor %}
+    {{ w.amounts(facts.bombs.RANGE_BOUNTY) }}
     credits.</li>
   <li>An artifact analysis pays {{ facts.research.ANALYSIS_REWARD }} credits.</li>
   <li>Requests at the service window are favours between the Bar and the Kitchen and pay nothing.</li>

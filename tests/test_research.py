@@ -1,23 +1,28 @@
-from types import SimpleNamespace
-
 import pytest
-from flask import render_template
 
 from helpers import (
+    at,
+    away,
+    board_shuttle,
+    crew,
     ctx,
     duty,
     fix_random,
     give,
     give_duty,
+    html,
     in_room,
     item_action,
     job_event,
     labels,
     last_message,
     menu_widgets,
+    messages,
     new_game,
     notes,
+    only_working,
     open_station,
+    recorder,
 )
 from space_online.game.helper_methods import artifacts
 from space_online.game.helper_methods.artifacts import (
@@ -42,14 +47,12 @@ from space_online.game.helper_methods.artifacts import (
 from space_online.game.helper_methods import npc_movement
 from space_online.game.helper_methods.crew_work import RESEARCH_WORK_SECONDS, tick_crew_work
 from space_online.game.helper_methods.errands import DUTY_EXPIRY_SECONDS, tick_duty_expiry
-from space_online.game.helper_methods.random_events import build_job_event
-from space_online.game.helper_methods.npc_movement import post_holder
+from space_online.game.helper_methods.job_events import build_job_event
+from space_online.game.helper_methods.rounds import tick_round
 from space_online.game.maps.donut import (
     BAR_KEY,
     CHEMISTRY_KEY,
-    ENGINEERING_KEY,
-    KITCHEN_KEY,
-    MEDBAY_KEY,
+    DEPARTURES_KEY,
     RESEARCH_KEY,
     SECURITY_KEY,
     location_from_key,
@@ -66,7 +69,7 @@ def an_artifact(kind="healer", device="heater", threshold=5):
 
 
 def in_lab(department="Science", job="Scientist", post=RESEARCH_KEY):
-    game = in_room(RESEARCH_KEY, department, job, post=post)
+    game = in_room(RESEARCH_KEY, department, job, post_key=post)
     game.player_data["research"]["tele"] = {"x": {"m": 2, "c": 3}, "y": {"m": 4, "c": -1}}
     return game
 
@@ -82,10 +85,9 @@ def at_teleporter(department="Science", job="Scientist"):
 
 
 def test_the_research_lab_is_the_south_door_of_the_science_hall():
-    game = new_game("Science", "Scientist")
+    game = new_game("Science", "Scientist", post_key=RESEARCH_KEY)
     game.player_data["location"] = {"x": 3, "y": 6}
-    screen = game.view()["screen"]
-    assert (screen["name"], screen["grid"][2][1]["label"]) == ("Science Hall", "Research Lab")
+    assert game.view()["screen"]["name"] == "Science Hall"
     game.perform("game.enter_room", {"room_key": RESEARCH_KEY})
     assert labels(game) == ["Enter the Artifact Section", "Enter the Teleporter Room", "Lock/Unlock Door",
                             "Room Options"]
@@ -118,13 +120,13 @@ def test_both_research_stations_need_science_access(department, job, allowed):
         assert bool(game.ui["panels"]) is allowed
 
 
-def test_a_shift_calibrates_its_teleporter_afresh():
-    for _ in range(20):
-        fresh = new_research()
-        assert fresh["bench"] == []
-        for axis in ("x", "y"):
-            assert fresh["tele"][axis]["m"] in TELE_MULTIPLIERS
-            assert TELE_OFFSET_RANGE[0] <= fresh["tele"][axis]["c"] <= TELE_OFFSET_RANGE[1]
+def test_a_shift_calibrates_its_teleporter_afresh(monkeypatch):
+    multipliers, offsets = iter((2, 3, 4, 2)), iter((-9, 0, 9, 5))
+    pick, randint = recorder(lambda options: next(multipliers)), recorder(lambda low, high: next(offsets))
+    fix_random(monkeypatch, artifacts, pick=pick, randint=randint)
+    assert new_research() == {"bench": [], "tele": {"x": {"m": 2, "c": -9}, "y": {"m": 3, "c": 0}}}
+    assert new_research()["tele"] == {"x": {"m": 4, "c": 9}, "y": {"m": 2, "c": 5}}
+    assert (pick.offered, randint.offered) == ([list(TELE_MULTIPLIERS)] * 4, [TELE_OFFSET_RANGE] * 4)
 
 
 def test_a_new_artifact_is_unknown_and_cannot_be_used_until_it_is_analysed():
@@ -156,7 +158,7 @@ def test_what_a_test_rig_does_to_an_artifact(device, strength, outcome):
 
 
 def test_working_an_artifact_out_at_the_bench(monkeypatch):
-    monkeypatch.setattr(research, "random", SimpleNamespace(choice=lambda limbs: limbs[0]))
+    fix_random(monkeypatch, research)
     game = at_bench(an_artifact("healer", "electric", 4))
     assert ctx(game)["artifacts"] == [{"index": 0, "label": "Artifact 1"}]
     assert (ctx(game)["device"], ctx(game)["strength"], ctx(game)["selected"]) == ("heater", 1, None)
@@ -181,6 +183,7 @@ def test_working_an_artifact_out_at_the_bench(monkeypatch):
 
 def test_filing_the_right_analysis_pays_and_hands_the_artifact_over():
     game = at_bench(an_artifact("power_cell", "xray", 4))
+    credits = game.player_data["credits"]
     game.perform("panel.file_analysis", {"kind": "healer", "device": "xray"})
     assert ctx(game)["result"] == "Pick an artifact from the bench first."
     game.perform("panel.select_artifact", {"index": 0})
@@ -192,23 +195,24 @@ def test_filing_the_right_analysis_pays_and_hands_the_artifact_over():
     found = game.player_data["inventory"][0]
     assert (found["name"], is_usable_artifact(found), game.player_data["research"]["bench"]) == (
         "Power Cell Artifact", True, [])
-    assert game.player_data["credits"] == 4500 + ANALYSIS_REWARD
+    assert game.player_data["credits"] == credits + ANALYSIS_REWARD
     assert last_message(game) == ("Artifact Bench", "Central Command accepts your analysis of the Power Cell Artifact "
                                                     f"and pays you {ANALYSIS_REWARD} credits.")
     assert (ctx(game)["selected"], ctx(game)["artifacts"]) == (None, [])
 
 
 def test_an_analysis_central_command_asked_for_is_a_duty_done():
-    game = at_bench(an_artifact())
-    give_duty(game, kind="analyse", room=RESEARCH_KEY, reward=ANALYSIS_REWARD, summary="Analyse it")
+    game = at_bench()
+    credits = game.player_data["credits"]
+    sent_by_central_command(game)
     game.perform("panel.select_artifact", {"index": 0})
     game.perform("panel.file_analysis", {"kind": "healer", "device": "heater"})
     assert (game.player_data["duties"], game.player_data["round"]["duties_done"]) == ([], 1)
-    assert (last_message(game)[0], game.player_data["credits"]) == ("Duty Done", 4500 + ANALYSIS_REWARD)
+    assert (last_message(game)[0], game.player_data["credits"]) == ("Duty Done", credits + ANALYSIS_REWARD)
 
 
 def test_central_command_sends_the_research_scientist_artifacts_while_the_bench_has_room(monkeypatch):
-    game = new_game("Science", "Scientist", post=RESEARCH_KEY)
+    game = new_game("Science", "Scientist", post_key=RESEARCH_KEY)
     event = job_event(monkeypatch, game, randint=lambda low, high: low)
     assert event["title"] == "Artifact Delivery"
     event["effect"]()
@@ -221,13 +225,14 @@ def test_central_command_sends_the_research_scientist_artifacts_while_the_bench_
 
 def test_anyone_can_leave_an_artifact_on_the_bench_for_a_finders_fee():
     game = in_lab("Supply", "Miner")
+    credits = game.player_data["credits"]
     assert labels(game) == ["Talk to Scientist"]
     game.perform("room.leave_artifact", {})
     add_to_inventory(game.player_data, new_artifact())
     assert labels(game)[0] == "Leave an Artifact on the Bench"
     game.perform("room.leave_artifact", {})
     assert (len(game.player_data["research"]["bench"]), game.player_data["inventory"]) == (1, [])
-    assert game.player_data["credits"] == 3000 + FINDERS_FEE
+    assert game.player_data["credits"] == credits + FINDERS_FEE
     assert last_message(game)[1].endswith(f"finder's fee of {FINDERS_FEE} credits.")
     game.player_data["research"]["bench"] = [an_artifact()] * MAX_BENCH
     add_to_inventory(game.player_data, new_artifact())
@@ -240,32 +245,29 @@ def test_anyone_can_leave_an_artifact_on_the_bench_for_a_finders_fee():
 
 def test_a_scientist_gets_no_fee_for_the_bench_and_visitors_get_no_station():
     game = in_lab()
+    credits = game.player_data["credits"]
     add_to_inventory(game.player_data, new_artifact())
     game.perform("room.set_mode", {"mode": "options"})
     game.perform("room.leave_artifact", {})
-    assert (game.player_data["credits"], last_message(game)[1]) == (4500, "You set the artifact down on the bench.")
+    assert (game.player_data["credits"], last_message(game)[1]) == (credits, "You set the artifact down on the bench.")
     chemistry_scientist = in_lab(post=CHEMISTRY_KEY)
     add_to_inventory(chemistry_scientist.player_data, new_artifact())
     chemistry_scientist.perform("room.set_mode", {"mode": "options"})
     chemistry_scientist.perform("room.leave_artifact", {})
-    assert chemistry_scientist.player_data["credits"] == 4500
+    assert chemistry_scientist.player_data["credits"] == credits
     visitor = in_lab("Supply", "Miner")
     visitor.ui["room_mode"] = "artifact_section"
     assert labels(visitor) == ["Talk to Scientist"]
-    for action in ("show_bench", "show_teleporter"):
-        visitor.perform(f"room.{action}", {})
-    assert visitor.ui["panels"] == []
-    post_holder(visitor.station_crew, "Scientist", RESEARCH_KEY)["on_duty"] = False
+    away(crew(visitor, "Scientist", RESEARCH_KEY))
     visitor.perform("room.talk_to_scientist", {})
-    assert visitor._messages == []
+    assert messages(visitor) == []
 
 
 def test_each_science_lab_talks_to_and_calls_its_own_scientist(monkeypatch):
     game = in_lab(post=CHEMISTRY_KEY)
     game.perform("room.set_mode", {"mode": "options"})
     assert labels(game) == ["Talk to Scientist", "Back to Station Menu"]
-    researcher = post_holder(game.station_crew, "Scientist", RESEARCH_KEY)
-    researcher.update(on_duty=False, location={"x": 2, "y": 5})
+    researcher = away(crew(game, "Scientist", RESEARCH_KEY))
     assert labels(game) == ["The scientist is away from the lab.", f"Call {researcher['name']}",
                             "Back to Station Menu"]
     fix_random(monkeypatch, npc_movement)
@@ -275,19 +277,17 @@ def test_each_science_lab_talks_to_and_calls_its_own_scientist(monkeypatch):
     own_lab.perform("room.set_mode", {"mode": "options"})
     assert labels(own_lab) == ["Back to Station Menu"]
     own_lab.perform("room.call_npc", {"job": "Scientist"})
-    assert own_lab._messages == []
+    assert messages(own_lab) == []
 
 
 def test_the_npc_scientist_in_research_works_through_the_bench():
     game = new_game()
-    researcher = post_holder(game.station_crew, "Scientist", RESEARCH_KEY)
-    game.player_data["crew_work"] = {key: 10 ** 9 for key in (MEDBAY_KEY, ENGINEERING_KEY, KITCHEN_KEY, BAR_KEY)}
-    game.player_data["game_clock"]["elapsed_seconds"] = RESEARCH_WORK_SECONDS
-    tick_crew_work(game)
-    assert game._messages == []
+    researcher = crew(game, "Scientist", RESEARCH_KEY)
+    only_working(game, "Scientist")
+    at(game, RESEARCH_WORK_SECONDS, tick_crew_work)
+    assert messages(game) == []
     game.player_data["research"]["bench"] = [an_artifact("warper")]
-    game.player_data["game_clock"]["elapsed_seconds"] = 2 * RESEARCH_WORK_SECONDS
-    tick_crew_work(game)
+    at(game, 2 * RESEARCH_WORK_SECONDS, tick_crew_work)
     assert game.player_data["research"]["bench"] == []
     assert last_message(game) == ("Research Lab",
                                   f"{researcher['name']} has worked out an artifact from the bench: a Warper.")
@@ -328,6 +328,22 @@ def test_a_warper_throws_you_to_a_hallway_somewhere(monkeypatch):
     item_action(game, 0, "use")
     assert (game.player_data["location"], game.ui["panels"]) == ({"x": 2, "y": 5}, [])
     assert artifact_of(game.player_data["inventory"][0])["ready_at"] == WARPER_RECHARGE_SECONDS
+
+
+def test_a_warper_takes_you_off_the_docked_shuttle_and_does_nothing_in_flight(monkeypatch):
+    monkeypatch.setattr(artifacts, "pick_random_hallway_location", lambda: {"x": 2, "y": 5})
+    game = board_shuttle(new_game())
+    add_to_inventory(game.player_data, analysed("warper"))
+    item_action(game, 0, "use")
+    assert (game.player_data["location"], game.player_data["round"]["aboard"]) == ({"x": 2, "y": 5}, False)
+
+    game = board_shuttle(new_game())
+    add_to_inventory(game.player_data, analysed("warper"))
+    at(game, game.player_data["round"]["shuttle"]["until"], tick_round)
+    item_action(game, 0, "use")
+    assert (game.location_key(), game.player_data["round"]["aboard"]) == (DEPARTURES_KEY, True)
+    assert last_message(game) == ("Warper Artifact", "It hums and goes quiet. Out here there is nowhere for it to put you.")
+    assert artifact_of(game.player_data["inventory"][0])["ready_at"] == 0
 
 
 def test_two_beacon_sends_per_axis_are_enough_to_work_the_calibration_out():
@@ -382,17 +398,16 @@ def test_sending_an_item_leaves_it_on_the_floor_there_and_receiving_brings_it_ba
 
 def test_the_teleporter_and_bench_screens(app):
     game = at_teleporter()
-    with app.test_request_context():
-        page = render_template("game/screen.html", view=game.view())
-        assert "Nothing sent yet." in page and "Security Office: 6 North, 6 East" in page and "disabled" in page
-        give(game, "wrench")
-        game.perform("panel.beacon", {"x": "3", "y": "-1"})
-        page = render_template("game/screen.html", view=game.view())
-        assert "the beacon reports 0 North, 0 East." in page and '<option value="0">Wrench</option>' in page
-        bench = at_bench()
-        assert "The bench is empty." in render_template("game/screen.html", view=bench.view())
-        bench.player_data["research"]["bench"] = [an_artifact()]
-        page = render_template("game/screen.html", view=bench.view())
+    page = html(app, game)
+    assert "Nothing sent yet." in page and "Security Office: 6 North, 6 East" in page and "disabled" in page
+    give(game, "wrench")
+    game.perform("panel.beacon", {"x": "3", "y": "-1"})
+    page = html(app, game)
+    assert "the beacon reports 0 North, 0 East." in page and '<option value="0">Wrench</option>' in page
+    bench = at_bench()
+    assert "The bench is empty." in html(app, bench)
+    bench.player_data["research"]["bench"] = [an_artifact()]
+    page = html(app, bench)
     assert "Artifact 1" in page and "X-ray Scanner" in page and "File Analysis" in page
     assert " selected>" not in page
 
@@ -402,8 +417,7 @@ def test_a_form_sent_back_keeps_its_answers_for_the_next_try(app):
     bench.perform("panel.select_artifact", {"index": 0})
     bench.perform("panel.file_analysis", {"kind": "warper", "device": "impact"})
     assert ctx(bench)["filed"] == {"kind": "warper", "device": "impact"}
-    with app.test_request_context():
-        page = render_template("game/screen.html", view=bench.view())
+    page = html(app, bench)
     assert '<option value="warper" selected>' in page and '<option value="impact" selected>' in page
     assert page.count(" selected>") == 2
 
@@ -418,23 +432,39 @@ def sent_by_central_command(game, kind="healer", device="heater"):
 
 def test_an_artifact_filed_in_time_is_its_own_duty_done():
     game = at_bench()
+    credits = game.player_data["credits"]
     sent_by_central_command(game)
     give_duty(game, kind="analyse", room=RESEARCH_KEY, reward=ANALYSIS_REWARD, summary="Another")
     game.perform("panel.select_artifact", {"index": 0})
     game.perform("panel.file_analysis", {"kind": "healer", "device": "heater"})
-    assert [duty["summary"] for duty in game.player_data["duties"]] == ["Another"]
-    assert game.player_data["credits"] == 4500 + ANALYSIS_REWARD
+    assert [entry["summary"] for entry in game.player_data["duties"]] == ["Another"]
+    assert game.player_data["credits"] == credits + ANALYSIS_REWARD
+
+
+def test_an_artifact_from_the_mines_leaves_another_artifacts_duty_alone():
+    game = at_bench()
+    credits = game.player_data["credits"]
+    sent_by_central_command(game)
+    game.player_data["research"]["bench"].append(an_artifact("power_cell", "xray"))
+    game.perform("panel.select_artifact", {"index": 1})
+    game.perform("panel.file_analysis", {"kind": "power_cell", "device": "xray"})
+    assert (len(game.player_data["duties"]), game.player_data["round"]["duties_done"]) == (1, 0)
+    assert last_message(game)[0] == "Artifact Bench"
+    game.perform("panel.select_artifact", {"index": 0})
+    game.perform("panel.file_analysis", {"kind": "healer", "device": "heater"})
+    assert (game.player_data["duties"], game.player_data["round"]["duties_done"]) == ([], 1)
+    assert game.player_data["credits"] == credits + 2 * ANALYSIS_REWARD
 
 
 def test_an_artifact_filed_after_its_duty_ran_out_pays_half_and_one_from_the_mines_pays_in_full():
     game = at_bench()
+    credits = game.player_data["credits"]
     sent_by_central_command(game)
-    game.player_data["game_clock"]["elapsed_seconds"] = DUTY_EXPIRY_SECONDS
-    tick_duty_expiry(game)
+    at(game, DUTY_EXPIRY_SECONDS, tick_duty_expiry)
     game.player_data["research"]["bench"].append(an_artifact("power_cell", "xray"))
     game.perform("panel.select_artifact", {"index": 0})
     game.perform("panel.file_analysis", {"kind": "healer", "device": "heater"})
-    assert game.player_data["credits"] == 4500 + ANALYSIS_REWARD // 2
+    assert game.player_data["credits"] == credits + ANALYSIS_REWARD // 2
     assert last_message(game) == ("Artifact Bench", "Central Command accepts your late analysis of the Healer Artifact "
                                                     f"and pays you {ANALYSIS_REWARD // 2} credits, half the usual, as "
                                                     "its duty was missed.")
@@ -442,4 +472,17 @@ def test_an_artifact_filed_after_its_duty_ran_out_pays_half_and_one_from_the_min
     assert notes(game)[-1] == late_note
     game.perform("panel.select_artifact", {"index": 0})
     game.perform("panel.file_analysis", {"kind": "power_cell", "device": "xray"})
-    assert game.player_data["credits"] == 4500 + ANALYSIS_REWARD // 2 + ANALYSIS_REWARD
+    assert game.player_data["credits"] == credits + ANALYSIS_REWARD // 2 + ANALYSIS_REWARD
+
+
+def test_the_teleporter_keeps_the_item_chosen_for_the_pad_while_any_of_it_is_left(app):
+    game = give(at_teleporter(), "wrench", "snack", "snack")
+    bar = {"x": str(2 * -1 + 3), "y": str(4 * 3 - 1)}
+    page = html(app, game)
+    assert '<select id="tele-item" name="item">' in page and " selected>" not in page
+    game.perform("panel.scan", {**bar, "item": "1"})
+    assert '<option value="1" selected>Snack x 2</option>' in html(app, game)
+    game.perform("panel.send_item", {**bar, "item": "1"})
+    assert '<option value="1" selected>Snack</option>' in html(app, game)
+    game.perform("panel.send_item", {**bar, "item": "1"})
+    assert " selected>" not in html(app, game)

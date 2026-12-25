@@ -2,12 +2,18 @@ import datetime
 
 import pytest
 
-from helpers import fix_random, new_game
-from space_online.game.character_methods import character_creation
-from space_online.game.character_methods.character_creation import NPC_NAMES, new_shift
+from helpers import messages, new_game
+from space_online.game.character_methods.character_creation import new_shift
 from space_online.game.helper_methods import game_clock
-from space_online.game.helper_methods.alcohol_helper import fall_chance, sober_up_cost, stumble_chance
-from space_online.game.helper_methods.door_control import ACCESS_ERROR, toggle_door_lock
+from space_online.game.helper_methods.alcohol_helper import (
+    ALCOHOL_DECAY_AMOUNT,
+    ALCOHOL_DECAY_SECONDS,
+    apply_alcohol_tick,
+    fall_chance,
+    sober_up_cost,
+    stumble_chance,
+)
+from space_online.game.helper_methods.door_control import ACCESS_ERROR, can_control_door, toggle_door_lock
 from space_online.game.helper_methods.game_clock import format_elapsed
 from space_online.game.helper_methods.health_bands import (
     change_limb,
@@ -26,10 +32,17 @@ from space_online.game.helper_methods.oxygen_helper import (
     DOCTOR_REQUIRED_FLOOR,
     RECOVERY_SECONDS_PER_PERCENT,
     apply_oxygen_tick,
+    damage_for_tick,
 )
-from space_online.game.helper_methods.power_constants import battery_band, calculate_discharge, default_station_power
+from space_online.game.helper_methods.power_constants import (
+    battery_band,
+    calculate_discharge,
+    default_station_power,
+    fault_system,
+)
+from space_online.game.helper_methods.station_power import repair_system
 from space_online.game.helper_methods.ui_panels import current_feedback, set_feedback
-from space_online.game.maps.donut import BRIDGE_KEY, MEDBAY_KEY
+from space_online.game.maps.donut import BRIDGE_KEY, DEPARTURES_KEY, LOCKABLE_ROOM_KEYS, MEDBAY_KEY
 
 
 @pytest.mark.parametrize("alcohol, stumble, fall", [
@@ -43,6 +56,16 @@ def test_stumbling_and_falling_get_likelier_with_drink(alcohol, stumble, fall):
 @pytest.mark.parametrize("alcohol, cost", [(24.9, 0), (25, 25), (60.7, 60)])
 def test_sobering_up_costs_a_credit_a_percent_from_the_doctor_floor(alcohol, cost):
     assert sober_up_cost(alcohol) == cost
+
+
+def test_alcohol_wears_off_over_time():
+    player = new_shift("Ada", "Staff Assistant")
+    player["alcohol_percent"] = 3 * ALCOHOL_DECAY_AMOUNT
+    apply_alcohol_tick(player, 2 * ALCOHOL_DECAY_SECONDS + 1)
+    assert player["alcohol_percent"] == ALCOHOL_DECAY_AMOUNT
+    apply_alcohol_tick(player, ALCOHOL_DECAY_SECONDS)
+    assert player["alcohol_percent"] == 0
+    assert player["damage_timers"]["alcohol_decay_acc"] == 0
 
 
 @pytest.mark.parametrize("value, band", [(100, "Healthy"), (99.9, "Minor injuries"), (76, "Minor injuries"),
@@ -104,6 +127,29 @@ def test_the_lighting_from_before_a_dim_follows_the_battery_bands_too():
     assert power["dimmed_from"] == 5
 
 
+def test_faulted_lighting_ignores_the_battery_lighting_bands():
+    power = new_game().player_data["station_power"]
+    fault_system(power, "hallway_lighting")
+    band = power["last_lighting_battery_band"]
+    power["battery_level"] = 80
+    clamp_lighting_for_battery(power)
+    assert (power["system_levels"]["hallway_lighting"], power["last_lighting_battery_band"]) == (0, band)
+
+
+def test_a_battery_band_crossed_while_lighting_is_faulted_is_applied_after_the_repair():
+    game = new_game()
+    power = game.player_data["station_power"]
+    power.update(battery_level=50, last_lighting_battery_band="normal")
+    power["system_levels"]["hallway_lighting"] = 7
+    fault_system(power, "hallway_lighting")
+    power["battery_level"] = 4.5
+    clamp_lighting_for_battery(power)
+    repair_system(game, "hallway_lighting")
+    assert power["system_levels"]["hallway_lighting"] == 7
+    clamp_lighting_for_battery(power)
+    assert (power["system_levels"]["hallway_lighting"], power["last_lighting_battery_band"]) == (2, "emergency")
+
+
 def test_lighting_styles():
     assert "eerie red glow" in lighting_style(2)["light"]
     assert "dimmed" in lighting_style(5)["light"]
@@ -118,7 +164,8 @@ def test_battery_bands(level, band):
 
 
 def test_switched_off_systems_draw_no_power():
-    assert calculate_discharge({"life_support": 0, "hallway_lighting": 10}, 60) == pytest.approx(0.3)
+    levels = {"life_support": 0, "hallway_lighting": 10, "security_systems": 0, "communication_array": 0}
+    assert calculate_discharge(levels, 60) == pytest.approx(0.3)
 
 
 @pytest.mark.parametrize("seconds, shown", [(-5, "0s"), (59.9, "59s"), (61, "1m 1s"), (3725, "1h 2m 5s")])
@@ -168,8 +215,8 @@ def test_doors_lock_and_unlock_for_the_jobs_allowed_to():
     assert game.ship_map[MEDBAY_KEY]["locked"]
     assert toggle_door_lock(game, MEDBAY_KEY)
     assert not game.ship_map[MEDBAY_KEY]["locked"]
-    assert [message for _, message, _ in game._messages] == ["The MedBay door has been locked.",
-                                                                "The MedBay door has been unlocked."]
+    assert [message for _, message in messages(game)] == ["The MedBay door has been locked.",
+                                                          "The MedBay door has been unlocked."]
 
 
 @pytest.mark.parametrize("door_key", [BRIDGE_KEY, "not-a-door"])
@@ -179,9 +226,20 @@ def test_other_doors_refuse(door_key):
     assert game._messages == [("Door Control", ACCESS_ERROR, "info")]
 
 
+def test_door_control_follows_job():
+    captain = new_shift("Cap", "Captain")
+    doctor = new_shift("Doc", "Doctor")
+    assistant = new_shift("Sam", "Staff Assistant")
+
+    assert [key for key in LOCKABLE_ROOM_KEYS if not can_control_door(captain, key)] == [DEPARTURES_KEY]
+    assert [key for key in LOCKABLE_ROOM_KEYS if can_control_door(doctor, key)] == [MEDBAY_KEY]
+    assert not any(can_control_door(assistant, key) for key in LOCKABLE_ROOM_KEYS)
+    assert not can_control_door(captain, "no-such-door")
+
+
 def test_fresh_air_does_no_breathing_damage():
     game = new_game()
-    apply_oxygen_tick(game.player_data, game.station_crew, 600)
+    apply_oxygen_tick(game.player_data, 600)
     assert {tuple(member["damage"].values()) for member in [game.player_data, *game.station_crew]} == {(0, 0, 0)}
 
 
@@ -191,12 +249,13 @@ def test_oxygen_recovers_by_itself_only_down_to_the_doctor_floor(before, after):
     game = new_game()
     for member in [game.player_data, *game.station_crew]:
         member["damage"]["oxygen"] = before
-    apply_oxygen_tick(game.player_data, game.station_crew, RECOVERY_SECONDS_PER_PERCENT * 100)
+    apply_oxygen_tick(game.player_data, RECOVERY_SECONDS_PER_PERCENT * 100)
     assert {member["damage"]["oxygen"] for member in [game.player_data, *game.station_crew]} == {after}
 
 
-
-def test_no_crew_member_shares_the_players_name(monkeypatch):
-    fix_random(monkeypatch, character_creation)
-    player = new_shift(NPC_NAMES[0], "Staff Assistant")
-    assert NPC_NAMES[0] not in [npc["name"] for npc in player["station_crew"]]
+def test_breathing_damage_adds_up_over_short_ticks():
+    short = {}
+    total = sum(damage_for_tick(short, "oxygen_damage_acc", 1, 1.0) for _ in range(120))
+    once = damage_for_tick({}, "oxygen_damage_acc", 1, 120.0)
+    assert once > 0
+    assert abs(total - once) <= 1

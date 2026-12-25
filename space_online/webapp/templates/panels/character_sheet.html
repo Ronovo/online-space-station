@@ -1,5 +1,4 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Character Sheet") }}
 <div class="sheet">
   <div class="character-summary">
     <div><span class="label">Name</span> {{ p.name }}</div>
@@ -7,9 +6,13 @@
     <div><span class="label">Department</span> {{ p.department }}</div>
     <div><span class="label">Credits</span> {{ "%.2f"|format(p.credits) }}</div>
   </div>
-  <p style="color: {{ p.alcohol_color }}">Alcohol: {{ "%.1f"|format(p.alcohol) }}%</p>
-  {% if p.alcohol >= 25 %}<p class="hint" style="color: orange">Seek medical treatment to sober up.</p>{% endif %}
-  <p>{% for need in p.needs %}<span style="color: {{ need.color }}">{{ need.name }}: {{ "%.0f"|format(need.value) }}%</span>{{ " &nbsp; "|safe if not loop.last }}{% endfor %}</p>
+  <p class="tone-{{ p.alcohol_tone }}">Alcohol: {{ "%.1f"|format(p.alcohol) }}%</p>
+  {% if p.sober_hint %}<p class="tone-warn">Seek medical treatment to sober up.</p>{% endif %}
+  <p class="readouts">
+    {% for need in p.needs %}
+    <span class="tone-{{ need.tone }}">{{ need.name }}: {{ "%.0f"|format(need.value) }}%</span>
+    {% endfor %}
+  </p>
 
   <div class="button-row left">
     {{ ui.btn("View Inventory (" ~ p.inventory_count ~ " items)", "panel.inventory", cls="btn-small") }}
@@ -24,22 +27,22 @@
         {% for d in p.damage %}
         <div class="damage-row">
           <span class="damage-name">{{ d.name }}:</span>
-          <span style="color: {{ d.color }}">{{ "%.1f"|format(d.value) }}%</span>
-          {% if d.effect %}<span class="italic" style="color: {{ d.color }}"> - {{ d.effect }} effects</span>{% endif %}
+          <span class="tone-{{ d.tone }}">{{ "%.1f"|format(d.value) }}%</span>
+          {% if d.effect %}<span class="italic tone-{{ d.tone }}"> - {{ d.effect }} effects</span>{% endif %}
         </div>
         {% endfor %}
       </div>
-      <p style="color: {{ p.damage_health_color }}">Non-Limb Health: {{ "%.1f"|format(p.damage_health) }}%</p>
+      <p class="tone-{{ p.damage_health_tone }}">Non-Limb Health: {{ "%.1f"|format(p.damage_health) }}%</p>
       {% if p.tank_kpa is not none %}<p>Breathing from: Gas Tank ({{ "%.0f"|format(p.tank_kpa) }} kPa)</p>{% endif %}
     </div>
     <div>
       <p>Limb Health (Blunt Damage):</p>
       <div class="limb-grid">
         {% for limb in p.limbs %}
-        <span style="color: {{ limb.color }}">{{ limb.name }}: {{ limb.health }}%</span>
+        <span class="tone-{{ limb.tone }}">{{ limb.name }}: {{ limb.health }}%</span>
         {% endfor %}
       </div>
-      <p style="color: {{ p.limb_health_color }}">Limb Health: {{ "%.1f"|format(p.limb_health) }}%</p>
+      <p class="tone-{{ p.limb_health_tone }}">Limb Health: {{ "%.1f"|format(p.limb_health) }}%</p>
     </div>
   </div>
 </div>

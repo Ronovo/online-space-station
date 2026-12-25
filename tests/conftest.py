@@ -10,6 +10,15 @@ def uncapped_clock(monkeypatch):
     monkeypatch.setattr(game_clock, "MAX_TICK_SECONDS", float("inf"))
 
 
+@pytest.fixture(autouse=True)
+def no_swallowed_errors(request, caplog):
+    """Fail a test in which the game caught and logged an error, unless it is marked swallows_errors."""
+    yield
+    swallowed = [record.getMessage() for record in caplog.get_records("call") if record.exc_info]
+    if swallowed and not request.node.get_closest_marker("swallows_errors"):
+        pytest.fail(f"The game caught and logged an error: {swallowed}")
+
+
 @pytest.fixture
 def make_app(tmp_path):
     def build(**config):

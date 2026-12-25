@@ -1,6 +1,7 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Processor") }}
-<p class="center">The processor grinds and presses solid items into chemicals the dispenser's beaker can take.</p>
+<p class="center">
+  The processor grinds and presses solid items into juices and chemicals the dispenser's beaker can take.
+</p>
 <div class="card-list" data-scroll-key="processor-items">
   {% for item in p["items"] %}
   <div class="item-card">

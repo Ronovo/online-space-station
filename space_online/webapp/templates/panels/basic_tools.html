@@ -1,13 +1,10 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Basic Tools") }}
 <p>Tools inside the set:</p>
-<div class="listbox short" data-scroll-key="basic-tools">
-  {% for name in p.contents %}
-    {{ ui.row(name, "panel.select", {"index": loop.index0}, loop.index0 == p.selected) }}
-  {% else %}
-    <div class="list-empty">(empty)</div>
+{% call ui.listbox("basic-tools", "(empty)", "short") %}
+  {% for tool in p.contents %}
+    {{ ui.row(tool.name, "panel.select", {"index": loop.index0, "item_id": tool.id}, loop.index0 == p.selected) }}
   {% endfor %}
-</div>
+{% endcall %}
 <div class="button-row">
   {{ ui.btn("Pull Out", "panel.pull_out") }}
   {{ ui.btn("Put Back", "panel.put_back") }}

@@ -1,6 +1,7 @@
 import random
 
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
+from space_online.game.helper_methods.item_actions import NO_SCANNER
 from space_online.game.helper_methods.ui_panels import choice_handler, panel_action, register_panel
 from space_online.game.maps.donut import BOTANY_KEY
 from space_online.game.objects.botany_items import (
@@ -17,6 +18,7 @@ from space_online.game.objects.botany_items import (
     empty_planter,
     growth_seconds_to_next_stage,
     growth_stage_label,
+    needs_water,
     planted_from_seed,
     refresh_planter_growth,
     restock_vending,
@@ -24,25 +26,23 @@ from space_online.game.objects.botany_items import (
 from space_online.game.objects.food import MUTANT_OF
 from space_online.game.objects.items import (
     HAND_SIDES,
-    NO_SCANNER,
     PDA_ID,
     add_to_inventory,
     format_inventory_label,
     get_item_definition,
+    item_name,
 )
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
     npc_contact_widgets,
     register_stand,
     room_action,
-    sell_item,
+    sell_from_stock,
     send_produce_to_kitchen,
     text_line,
 )
 
-# Consumed from the hand on a single successful application.
 LIQUID_CONSUMABLE_IDS = {"miracle_grow", "plentiful_harvest", "the_ooze_mutagen"}
 
 # Reusable tools that clear a planter; each maps to a growth_class predicate
@@ -77,32 +77,24 @@ class Botany(SpecialRoomBase):
             talk_action="talk_to_botanist",
             absent_flavor="The botanist is away from the lab.",
         )
-        return widgets + self.back_to_station_menu()
+        return widgets
 
-    def mode_buttons(self, mode):
-        if mode != "botany_station" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         return [
             text_line("Botany Station Controls", style="title"),
             button("Botany Vending Machine", "room.access_botany_vending"),
-            button("View Plants", "room.view_plants_station"),
+            button("View Plants", "room.view_plants"),
             button("Send Produce to the Kitchen", "room.send_produce"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
         ]
 
-    @room_action
+    @room_action(npc="Botanist")
     def talk_to_botanist(self):
-        if available_npc(self.game, "Botanist", self.DOOR_KEY):
-            self.game.open_panel("botany_stand")
+        self.game.open_panel("botany_stand")
 
     @room_action
     def view_plants(self):
-        """The planters, worked as at the station by anyone allowed to work it."""
-        self.game.open_panel("planter_rows", allow_harvest=self.station_allowed("botany_station"))
-
-    @room_action(station="botany_station")
-    def view_plants_station(self):
-        self.game.open_panel("planter_rows", allow_harvest=True)
+        """The planters, for anyone to look at and for those who may work the station to tend."""
+        self.game.open_panel("planter_rows")
 
     @room_action(station="botany_station")
     def access_botany_vending(self):
@@ -111,6 +103,11 @@ class Botany(SpecialRoomBase):
     @room_action(station="botany_station")
     def send_produce(self):
         send_produce_to_kitchen(self.game)
+
+
+def _may_tend(game):
+    """Whether the player is in the Botany Lab and may work its station."""
+    return game.location_key() == BOTANY_KEY and game.current_room().station_allowed("botany_station")
 
 
 @register_panel("planter_rows", "View Plants")
@@ -122,10 +119,10 @@ def planter_rows_panel(game, state):
 def choose_row(game, state, args):
     row = int(args["row"])
     if 0 <= row < PLANTER_ROWS:
-        game.replace_panel("planter_row", row=row, allow_harvest=state["allow_harvest"])
+        game.replace_panel("planter_row", row=row)
 
 
-def _planter_card(planter, index, elapsed_seconds, allow_harvest):
+def _planter_card(planter, index, elapsed_seconds, may_tend):
     card = {
         "index": index,
         "title": f"Planter {index + 1}: {planter['plant']}" if planter["occupied"] else f"Planter {index + 1}: Empty",
@@ -133,43 +130,43 @@ def _planter_card(planter, index, elapsed_seconds, allow_harvest):
         "buffs": [],
         "can_harvest": False,
     }
-    if not planter.get("occupied"):
-        card.update(stage="Status: Empty", stage_color="white", time="This planter is ready for seeds.", time_color="gray")
+    if not planter["occupied"]:
+        card.update(stage="Status: Empty", stage_tone=None, time="This planter is ready for seeds.", time_tone="muted")
         return card
 
     growth_stage = refresh_planter_growth(planter, elapsed_seconds)
-    if (planter.get("miracle_grow") or 0.0) > 0:
-        card["buffs"].append(("Miracle Grow", "#90EE90"))
-    if int(planter.get("yield_multiplier") or 1) > 1:
-        card["buffs"].append(("Plentiful Harvest", "#FFD700"))
-    if planter.get("ooze_applied"):
-        card["buffs"].append(("The Ooze", "#7CFC00"))
+    if planter["miracle_grow"] > 0:
+        card["buffs"].append("Miracle Grow")
+    if planter["yield_multiplier"] > 1:
+        card["buffs"].append("Plentiful Harvest")
+    if planter["ooze_applied"]:
+        card["buffs"].append("The Ooze")
 
-    if planter.get("dead"):
+    if planter["dead"]:
         card.update(
-            stage="Status: Dead", stage_color="red",
-            time="Needs to be cleared with a Trowel or Chainsaw.", time_color="red",
+            stage="Status: Dead", stage_tone="bad",
+            time="Needs to be cleared with a Trowel or Chainsaw.", time_tone="bad",
         )
         return card
 
-    needs_water = growth_stage < GROWTH_STAGES and not planter.get("watered")
+    thirsty = needs_water(planter)
     card.update(
         stage=(
             f"Stage: {growth_stage_label(growth_stage)} ({growth_stage}/{GROWTH_STAGES})"
-            + (" - needs water" if needs_water else "")
+            + (" - needs water" if thirsty else "")
         ),
-        stage_color="orange" if needs_water else "white",
+        stage_tone="warn" if thirsty else None,
     )
     if growth_stage >= GROWTH_STAGES:
-        card.update(time="Ready to harvest", time_color="lightgreen", can_harvest=allow_harvest)
+        card.update(time="Ready to harvest", time_tone="ok", can_harvest=may_tend)
     else:
         next_in = growth_seconds_to_next_stage(
-            planter.get("planted_at_seconds"),
-            planter.get("growth_class"),
+            planter["planted_at_seconds"],
+            planter["growth_class"],
             elapsed_seconds,
-            planter.get("miracle_grow") or 0.0,
+            planter["miracle_grow"],
         )
-        card.update(time=f"Next stage in {format_elapsed(next_in)}", time_color="cyan")
+        card.update(time=f"Next stage in {format_elapsed(next_in)}", time_tone="info")
     return card
 
 
@@ -178,36 +175,32 @@ def _planter_reading(planter, index, elapsed_seconds):
     if not planter["occupied"]:
         return "Empty. Ready for seeds."
     card = _planter_card(planter, index, elapsed_seconds, False)
-    facts = [planter["plant"], card["stage"], card["time"], *(label for label, _ in card["buffs"])]
+    facts = [planter["plant"], card["stage"], card["time"], *card["buffs"]]
     if not planter["dead"]:
-        facts.append(f"Yield: {max(1, int(planter.get('yield_multiplier') or 1))}")
+        facts.append(f"Yield: {planter['yield_multiplier']}")
         facts.append(f"Mutation chance: {MUTATION_CHANCE:.0%}" if planter["ooze_applied"] else "No mutation chance")
     return ". ".join(fact.rstrip(".") for fact in facts) + "."
 
 
-@register_panel("planter_row", "Viewing Plants")
+@register_panel("planter_row", "Viewing Plants", close_label="Back", close_action="panel.back")
 def planter_row_panel(game, state):
     row = state["row"]
-    allow_harvest = state["allow_harvest"]
+    may_tend = _may_tend(game)
     planters = game.player_data["botany"]["planters"]
     elapsed_seconds = get_elapsed_seconds(game.player_data)
     start = row * PLANTERS_PER_ROW
 
     hand_buttons = []
-    if allow_harvest:
+    if may_tend:
         hands = game.player_data["hands"]
         for side, label in HAND_SIDES:
-            held = hands.get(side)
-            hand_buttons.append({
-                "side": side,
-                "label": f"Use {held.get('name', 'Item')}" if isinstance(held, dict) else f"Use {label}",
-            })
+            held = hands[side]
+            hand_buttons.append({"side": side, "label": f"Use {held['name']}" if held else f"Use {label}"})
 
     return {
         "title": f"Viewing Plants - Row {row + 1}",
-        "row_number": row + 1,
         "cards": [
-            _planter_card(planters[i], i, elapsed_seconds, allow_harvest)
+            _planter_card(planters[i], i, elapsed_seconds, may_tend)
             for i in range(start, start + PLANTERS_PER_ROW)
         ],
         "hand_buttons": hand_buttons,
@@ -216,7 +209,7 @@ def planter_row_panel(game, state):
 
 @panel_action("planter_row")
 def back(game, state, args):
-    game.replace_panel("planter_rows", allow_harvest=state["allow_harvest"])
+    game.replace_panel("planter_rows")
 
 
 @panel_action("planter_row", "hands")
@@ -225,21 +218,18 @@ def open_hands(game, state, args):
 
 
 def _row_planter(game, state, args):
-    """(index, planter) for a planter in this panel's row, or (None, None)."""
+    """(index, planter) for a planter in this panel's row that the player may tend, or (None, None)."""
     index = int(args["index"])
     start = state["row"] * PLANTERS_PER_ROW
-    if not (start <= index < start + PLANTERS_PER_ROW):
+    if not _may_tend(game) or not (start <= index < start + PLANTERS_PER_ROW):
         return None, None
     return index, game.player_data["botany"]["planters"][index]
 
 
 @panel_action("planter_row")
 def harvest(game, state, args):
-    """Harvest a mature planter into inventory and clear it (station View Plants only)."""
-    if not state["allow_harvest"]:
-        return
     planter_index, planter = _row_planter(game, state, args)
-    if planter is None or not planter.get("occupied") or planter.get("dead"):
+    if planter is None or not planter["occupied"] or planter["dead"]:
         return
 
     growth_stage = refresh_planter_growth(planter, get_elapsed_seconds(game.player_data))
@@ -249,11 +239,10 @@ def harvest(game, state, args):
 
     mutated = planter["ooze_applied"] and random.random() < MUTATION_CHANCE
     produce = get_item_definition(MUTANT_OF[planter["produces"]] if mutated else planter["produces"])
-    yield_multiplier = max(1, int(planter.get("yield_multiplier") or 1))
-    produce["quantity"] = yield_multiplier
+    produce["quantity"] = planter["yield_multiplier"]
     add_to_inventory(game.player_data, produce)
     game.player_data["botany"]["planters"][planter_index] = empty_planter()
-    harvested = f"{yield_multiplier}x {produce['name']} from planter {planter_index + 1}"
+    harvested = f"{produce['quantity']}x {produce['name']} from planter {planter_index + 1}"
     game.add_note(f"Harvested {harvested}.")
     if mutated:
         game.alert("Mutation", f"The ooze has changed the plant. You harvest {harvested}.")
@@ -261,123 +250,116 @@ def harvest(game, state, args):
 
 @panel_action("planter_row")
 def use_hand(game, state, args):
-    """Apply whatever is held in a hand to a planter."""
-    if not state["allow_harvest"]:
-        return
     planter_index, planter = _row_planter(game, state, args)
-    if planter is None:
-        return
     hand_side = args["side"]
     hands = game.player_data["hands"]
-    if hand_side not in hands:
+    if planter is None or hand_side not in hands:
         return
-    item = hands.get(hand_side)
-    if not isinstance(item, dict):
+    item = hands[hand_side]
+    if item is None:
         game.alert("Empty Hand", f"Your {hand_side} hand is empty.")
-        return
-
-    planters = game.player_data["botany"]["planters"]
-    item_id = item.get("id")
-    item_name = item.get("name", "item")
-
-    if item_id == PDA_ID:
-        reading = NO_SCANNER
-        if game.player_data["job"] == "Botanist":
-            reading = _planter_reading(planter, planter_index, get_elapsed_seconds(game.player_data))
-        game.alert(f"PDA Scan: Planter {planter_index + 1}", reading)
-        return
-
-    if item_id in BOTANY_SEED_IDS:
-        if planter.get("occupied"):
-            game.alert(
-                "Planter Occupied",
-                f"Planter {planter_index + 1} already has a plant in it. Choose an empty planter.",
-            )
-            return
-
-        planters[planter_index] = planted_from_seed(item, get_elapsed_seconds(game.player_data))
-        hands[hand_side] = None
-        game.add_note(f"Planted {item_name} in planter {planter_index + 1} using your {hand_side} hand.")
-        return
-
-    if not planter.get("occupied"):
+    elif item["id"] == PDA_ID:
+        _scan_planter(game, planter, planter_index)
+    elif item["id"] in BOTANY_SEED_IDS:
+        _plant_seed(game, planter, planter_index, hand_side)
+    elif not planter["occupied"]:
         game.alert("Nothing Planted", "There is nothing planted in this planter.")
-        return
+    elif item["id"] == "watering_can" or item["id"] in LIQUID_CONSUMABLE_IDS:
+        _pour(game, planter, planter_index, hand_side)
+    elif item["id"] in TOOL_GROWTH_CLASS_RULES:
+        _ask_to_clear(game, planter, planter_index, item)
+    else:
+        game.alert("Cannot Use", f"The {item['name']} can't be used on planters.")
 
-    elapsed_seconds = get_elapsed_seconds(game.player_data)
-    growth_stage = refresh_planter_growth(planter, elapsed_seconds)
 
-    if item_id == "watering_can" or item_id in LIQUID_CONSUMABLE_IDS:
-        if planter.get("dead"):
-            game.alert(
-                "Plant Dead",
-                "This plant has died. It needs to be cleared with a Trowel or Chainsaw.",
-            )
-            return
-        wasted = _wasted_on(planter, item_id, growth_stage)
-        if wasted:
-            game.alert(*wasted)
-            return
+def _scan_planter(game, planter, planter_index):
+    reading = NO_SCANNER
+    if game.player_data["job"] == "Botanist":
+        reading = _planter_reading(planter, planter_index, get_elapsed_seconds(game.player_data))
+    game.alert(f"PDA Scan: Planter {planter_index + 1}", reading)
 
-    if item_id == "watering_can":
-        planter["watered"] = True
-        game.add_note(f"Watered planter {planter_index + 1}.")
-        return
 
-    if item_id in LIQUID_CONSUMABLE_IDS:
-        if item_id == "miracle_grow":
-            apply_miracle_grow(planter, elapsed_seconds)
-            game.add_note(f"Applied Miracle Grow to planter {planter_index + 1}.")
-        elif item_id == "plentiful_harvest":
-            planter["yield_multiplier"] = PLENTIFUL_HARVEST_YIELD_MULTIPLIER
-            game.add_note(f"Applied Plentiful Harvest to planter {planter_index + 1}.")
-        else:
-            planter["ooze_applied"] = True
-            game.alert("Mutation", "The ooze soaks into the roots. This plant's harvest may come out changed.",
-                       note=f'Applied "The Ooze" Mutagen to planter {planter_index + 1}.')
-        hands[hand_side] = None
-        return
-
-    if item_id in TOOL_GROWTH_CLASS_RULES:
-        if not TOOL_GROWTH_CLASS_RULES[item_id](planter.get("growth_class")):
-            wrong_hint = "Use a Chainsaw on trees." if item_id == "trowel" else "Use a Trowel on non-tree plants."
-            game.alert("Wrong Tool", f"The {item_name} can't clear this plant. {wrong_hint}")
-            return
-
-        game.ask(
-            "Clear Planter",
-            f"Clear planter {planter_index + 1} with the {item_name}? The plant will be lost.",
-            [
-                ("Yes", "clear_planter", {"index": planter_index, "item_name": item_name}),
-                ("No", None, None),
-            ],
+def _plant_seed(game, planter, planter_index, hand_side):
+    if planter["occupied"]:
+        game.alert(
+            "Planter Occupied",
+            f"Planter {planter_index + 1} already has a plant in it. Choose an empty planter.",
         )
         return
+    hands = game.player_data["hands"]
+    seed = hands[hand_side]
+    game.player_data["botany"]["planters"][planter_index] = planted_from_seed(
+        seed, get_elapsed_seconds(game.player_data))
+    hands[hand_side] = None
+    game.add_note(f"Planted {seed['name']} in planter {planter_index + 1} using your {hand_side} hand.")
 
-    game.alert("Cannot Use", f"The {item_name} can't be used on planters.")
+
+def _pour(game, planter, planter_index, hand_side):
+    """Water the plant, or use up the liquid in that hand on it, unless it would be wasted."""
+    hands = game.player_data["hands"]
+    item_id = hands[hand_side]["id"]
+    elapsed_seconds = get_elapsed_seconds(game.player_data)
+    wasted = _wasted_on(planter, item_id, refresh_planter_growth(planter, elapsed_seconds))
+    if wasted:
+        game.alert(*wasted)
+    elif item_id == "watering_can":
+        planter["watered"] = True
+        game.add_note(f"Watered planter {planter_index + 1}.")
+    else:
+        _apply_liquid(game, planter, planter_index, item_id, elapsed_seconds)
+        hands[hand_side] = None
 
 
 def _wasted_on(planter, item_id, growth_stage):
-    """(title, message) when item_id would do nothing for this living plant, else None."""
+    """(title, message) when item_id would do nothing for this plant, else None."""
     mature = growth_stage >= GROWTH_STAGES
-    if item_id == "watering_can" and (mature or planter.get("watered")):
+    if planter["dead"]:
+        return "Plant Dead", "This plant has died. It needs to be cleared with a Trowel or Chainsaw."
+    if item_id == "watering_can" and (mature or planter["watered"]):
         return "No Water Needed", "This plant doesn't need water right now."
-    if item_id == "miracle_grow" and planter.get("miracle_grow"):
+    if item_id == "miracle_grow" and planter["miracle_grow"]:
         return "Already Applied", "This plant already has Miracle Grow."
     if item_id == "miracle_grow" and mature:
         return "Fully Grown", "This plant is already fully grown."
-    if item_id == "plentiful_harvest" and int(planter.get("yield_multiplier") or 1) > 1:
+    if item_id == "plentiful_harvest" and planter["yield_multiplier"] > 1:
         return "Already Applied", "This plant already has Plentiful Harvest."
     if item_id == "the_ooze_mutagen" and planter["ooze_applied"]:
         return "Already Applied", "This plant has already soaked up The Ooze."
     return None
 
 
+def _apply_liquid(game, planter, planter_index, item_id, elapsed_seconds):
+    if item_id == "miracle_grow":
+        apply_miracle_grow(planter, elapsed_seconds)
+        game.add_note(f"Applied Miracle Grow to planter {planter_index + 1}.")
+    elif item_id == "plentiful_harvest":
+        planter["yield_multiplier"] = PLENTIFUL_HARVEST_YIELD_MULTIPLIER
+        game.add_note(f"Applied Plentiful Harvest to planter {planter_index + 1}.")
+    else:
+        planter["ooze_applied"] = True
+        game.alert("Mutation", "The ooze soaks into the roots. This plant's harvest may come out changed.",
+                   note=f'Applied "The Ooze" Mutagen to planter {planter_index + 1}.')
+
+
+def _ask_to_clear(game, planter, planter_index, tool):
+    if not TOOL_GROWTH_CLASS_RULES[tool["id"]](planter["growth_class"]):
+        wrong_hint = "Use a Chainsaw on trees." if tool["id"] == "trowel" else "Use a Trowel on non-tree plants."
+        game.alert("Wrong Tool", f"The {tool['name']} can't clear this plant. {wrong_hint}")
+        return
+    game.ask(
+        "Clear Planter",
+        f"Clear planter {planter_index + 1} with the {tool['name']}? The plant will be lost.",
+        [
+            ("Yes", "clear_planter", {"index": planter_index, "item_name": tool["name"]}),
+            ("No", None, None),
+        ],
+    )
+
+
 @choice_handler("clear_planter")
 def clear_planter(game, index, item_name):
-    planters = game.player_data["botany"]["planters"]
-    if 0 <= index < len(planters):
-        planters[index] = empty_planter()
+    if _may_tend(game):
+        game.player_data["botany"]["planters"][index] = empty_planter()
         game.add_note(f"Cleared planter {index + 1} with the {item_name}.")
 
 
@@ -412,8 +394,7 @@ def botany_vending_panel(game, state):
     available = []
     for item_id, (price, _) in BOTANY_VEND_CATALOG.items():
         item = get_item_definition(item_id)
-        vend_kinds = (item.get("attributes") or {}).get("vend_kinds") or []
-        if kind == "all" or kind in vend_kinds:
+        if kind == "all" or kind in item["attributes"]["vend_kinds"]:
             available.append({"id": item_id, "name": item["name"], "price": price, "stock": stock[item_id]})
     return {
         "filters": VEND_FILTERS,
@@ -423,7 +404,7 @@ def botany_vending_panel(game, state):
         "owned": [
             format_inventory_label(item)
             for item in game.player_data["inventory"]
-            if isinstance(item, dict) and item.get("id") in BOTANY_VEND_CATALOG
+            if item["id"] in BOTANY_VEND_CATALOG
         ],
     }
 
@@ -437,18 +418,10 @@ def vending_filter(game, state, args):
 @panel_action("botany_vending", "buy")
 def buy_vending_item(game, state, args):
     item_id = args["item_id"]
-    if item_id not in BOTANY_VEND_CATALOG:
-        return
-    stock = _vending_stock(game)
-    if stock[item_id] <= 0:
-        game.alert(
-            "Out of Stock",
-            f"The machine is out of {get_item_definition(item_id)['name']}. "
-            f"It restocks one every {VEND_RESTOCK_SECONDS // 60} minutes.",
-        )
-        return
-    if sell_item(game, item_id, BOTANY_VEND_CATALOG[item_id][0], "the botany vending machine"):
-        stock[item_id] -= 1
+    if item_id in BOTANY_VEND_CATALOG:
+        sell_from_stock(game, item_id, BOTANY_VEND_CATALOG[item_id][0], "the botany vending machine",
+                        _vending_stock(game), f"The machine is out of {item_name(item_id)}. "
+                                              f"It restocks one every {VEND_RESTOCK_SECONDS // 60} minutes.")
 
 
 register_stand("botany_stand", "Produce Stand", "The botanist sells fresh produce from the lab.",

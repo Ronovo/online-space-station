@@ -99,7 +99,7 @@ The pages live in `space_online/webapp/templates/wiki/pages/`, and `space_online
 ## Station Systems
 
 ### Jobs and Duties
-- Every 2 to 4 minutes a job brings its holder a job event, wherever they are. Walking the hallways no longer does
+- Every 2 to 4 minutes a job brings its holder a job event, wherever they are.
 - Duties: up to three job tasks at a time on a board that opens from every screen. Each runs out after 6 minutes.
   Staff Assistants are sent to help out or bring items to department crew for 25-75 credits, the Botanist delivers
   produce to the Bartender, the Bartender serves drink orders, the Chef serves food orders, the Scientist delivers
@@ -216,7 +216,7 @@ The pages live in `space_online/webapp/templates/wiki/pages/`, and `space_online
 - A chemical dispenser mixes compounds: remedies for burns, poison, oxygen damage, hurt limbs and alcohol, Miracle
   Grow for the Botanist, and an Acid Flask, a one-use thrown weapon for any fight
 - Processor products, alcohol (as Ethanol) and juices (as Fruit Acid) go straight into the beaker; a processor
-  breaks solids such as produce, aloe and iron ore down into chemicals first
+  presses tomato, carrot and apple into juice and grinds potato, wheat, aloe and iron ore into chemicals first
 - Compound requests: crew ask the Scientist posted in Chemistry for a compound and pay 60-160 credits when it's
   delivered
 - The Scientist posted in Chemistry sends remedies to MedBay's stock from the Chemistry Station
@@ -437,6 +437,7 @@ run_server.py            Starts the game with Flask's built-in server
 space_online/webapp/     Flask app: routes, accounts, SQLite storage, templates, static files
 space_online/game/       The game itself: station map, rooms, items, crew, jobs, power, market
 tests/                   pytest suite; js/ holds the page scripts' Vitest tests
+GLOSSARY.md              The words the game and its code use for the station and its crew
 coverage-index/          The test coverage landing page, the ronovos-coverage-index submodule
 coverage-reports.json    This repo's entry for that page: its name and reports
 instance/                Created on first run: the database and secret key (not committed)

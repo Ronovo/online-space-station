@@ -1,4 +1,5 @@
 from space_online.game.helper_methods.jail import (
+    ADD_TIME_SECONDS,
     MAX_FINE,
     add_jail_time,
     clear_warrant,
@@ -13,10 +14,11 @@ from space_online.game.helper_methods.jail import (
     warrant_reason_text,
 )
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
-from space_online.game.helper_methods.ui_panels import panel_action, register_panel
+from space_online.game.helper_methods.npc_movement import everyone
+from space_online.game.helper_methods.ui_panels import kept_number, panel_action, register_panel
+from space_online.game.helper_methods.wording import counted
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
     issue_gear,
     member_named,
@@ -50,32 +52,21 @@ class Security(SpecialRoomBase):
             talk_action="talk_to_guard",
             absent_flavor="The security guard has stepped away from the office.",
         )
-        return widgets + self.back_to_station_menu()
+        return widgets
 
-    def mode_buttons(self, mode):
-        if mode != "security_station" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         return [
             button("View Crew Manifest", "room.view_crew_manifest"),
             button("Issue Warrant/Fine", "room.show_issue_warrant"),
             button("View Jail", "room.view_jail"),
             button("Incident Log", "room.show_incident_log"),
             button("Armory", "room.open_armory"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
         ]
 
-    @room_action
+    @room_action(npc="Security Guard")
     def talk_to_guard(self):
-        if available_npc(self.game, "Security Guard", self.DOOR_KEY) is None:
-            return
         if has_fine(self.player_data) and not is_jailed(self.player_data):
-            resolve_fine_with_guard(
-                self.player_data,
-                game=self.game,
-                is_player=True,
-                guard_name="The security guard",
-                elapsed_seconds=get_elapsed_seconds(self.player_data),
-            )
+            resolve_fine_with_guard(self.player_data, game=self.game, guard_name="The security guard")
             return
 
         self.game.alert(
@@ -104,19 +95,17 @@ class Security(SpecialRoomBase):
         issue_gear(self.game, ARMORY_ITEM_IDS, "Armory", "the Security armory", "everything the armory issues")
 
 
-def _warrant_row(member, is_player=False):
-    name = member.get("name", "Unknown")
-    job = member.get("job", "Unknown")
-    wanted = " [WANTED]" if member.get("warrant", False) else ""
+def _warrant_row(member, is_player):
+    wanted = " [WANTED]" if member["warrant"] else ""
     fined = f" [FINE: {member['fine_amount']:.0f}]" if has_fine(member) else ""
     you = " (YOU)" if is_player else ""
-    return f"{name} ({job}){you}{wanted}{fined}"
+    return f"{member['name']} ({member['job']}){you}{wanted}{fined}"
 
 
-@register_panel("issue_warrant", "Issue Warrant/Fine")
+@register_panel("issue_warrant", "Issue Warrant/Fine", close_label="Exit")
 def issue_warrant_panel(game, state):
-    rows = [{"name": game.player_data["name"], "label": _warrant_row(game.player_data, is_player=True)}]
-    rows += [{"name": npc["name"], "label": _warrant_row(npc)} for npc in game.station_crew]
+    rows = [{"name": member["name"], "label": _warrant_row(member, member is game.player_data)}
+            for member in everyone(game.player_data)]
     return {"rows": rows, "selected": state.get("selected")}
 
 
@@ -133,13 +122,22 @@ def _selected_member(game, state):
     return member
 
 
+def _selected_suspect(game, state):
+    """The selected crew member for a warrant to be issued or cleared, which the player's own never is."""
+    member = _selected_member(game, state)
+    if member is game.player_data:
+        game.alert("Warrant Refused", "You can't issue or clear a warrant for yourself.", kind="warning")
+        return None
+    return member
+
+
 @panel_action("issue_warrant")
 def issue_warrant(game, state, args):
-    member = _selected_member(game, state)
+    member = _selected_suspect(game, state)
     if member is None:
         return
-    if member.get("warrant", False):
-        game.alert("Warrant", f"{member.get('name', 'That crew member')} already has an active warrant.")
+    if member["warrant"]:
+        game.alert("Warrant", f"{member['name']} already has an active warrant.")
         return
     game.open_panel("charge", crew_name=state["selected"], kind="warrant")
 
@@ -152,17 +150,17 @@ def issue_fine(game, state, args):
 
 @panel_action("issue_warrant", "clear_warrant")
 def warrant_clear(game, state, args):
-    member = _selected_member(game, state)
+    member = _selected_suspect(game, state)
     if member is None:
         return
-    if not member.get("warrant", False):
-        game.alert("Warrant", f"{member.get('name', 'That crew member')} does not have a warrant.")
+    if not member["warrant"]:
+        game.alert("Warrant", f"{member['name']} does not have a warrant.")
         return
     clear_warrant(member)
-    game.alert("Warrant Cleared", f"Warrant cleared for {member.get('name', 'Unknown')}.")
+    game.alert("Warrant Cleared", f"Warrant cleared for {member['name']}.")
 
 
-@register_panel("charge", "Issue Warrant")
+@register_panel("charge", "Issue Warrant", close_label=None)
 def charge_panel(game, state):
     """The reason form for a warrant, or the reason and amount form for a fine."""
     member = member_named(game, state["crew_name"])
@@ -170,7 +168,8 @@ def charge_panel(game, state):
         return None
     fine = state["kind"] == "fine"
     return {"title": "Issue Fine" if fine else "Issue Warrant", "fine": fine,
-            "name": member.get("name", "Unknown"), "max_length": MAX_REASON_LENGTH}
+            "name": member["name"], "max_length": MAX_REASON_LENGTH,
+            "reason": state.get("reason", ""), "amount": state.get("amount", "")}
 
 
 @panel_action("charge")
@@ -178,17 +177,15 @@ def confirm(game, state, args):
     member = member_named(game, state["crew_name"])
     if member is None:
         return
-    reason =str(args.get("reason", "")).strip()[:MAX_REASON_LENGTH]
+    reason = str(args.get("reason", "")).strip()[:MAX_REASON_LENGTH]
+    state["reason"], state["amount"] = reason, kept_number(args, "amount")
     if not reason:
         game.alert("Reason Required", f"Enter a reason for the {state['kind']}.", kind="warning")
         return
     if state["kind"] == "warrant":
-        if member is game.player_data:
-            game.alert("Warrant Refused", "You can't issue a warrant for yourself.", kind="warning")
-            return
         set_warrant(member, reason, by_player=True)
         game.close_panel("charge")
-        game.alert("Warrant Issued", f"Warrant issued for {member.get('name', 'Unknown')}.\nReason: {reason}")
+        game.alert("Warrant Issued", f"Warrant issued for {member['name']}.\nReason: {reason}")
         return
     typed = str(args.get("amount", "")).strip()
     amount = int(typed) if typed.isdecimal() else 0
@@ -198,34 +195,30 @@ def confirm(game, state, args):
 
     existing = member["fine_amount"]
     member["fine_amount"] = min(MAX_FINE, existing + amount)
-    if existing > 0 and (member.get("fine_reason") or "").strip():
-        member["fine_reason"] = f"{member.get('fine_reason').strip()}; {reason}"
+    if existing > 0 and member["fine_reason"].strip():
+        member["fine_reason"] = f"{member['fine_reason'].strip()}; {reason}"
     else:
         member["fine_reason"] = reason
 
     game.close_panel("charge")
     game.alert(
         "Fine Issued",
-        f"Fine issued for {member.get('name', 'Unknown')}.\n"
+        f"Fine issued for {member['name']}.\n"
         f"Amount: {amount:.0f} credits\nReason: {reason}\n"
         f"Total owed: {member['fine_amount']:.0f} credits",
     )
 
 
-@register_panel("jail", "Jail")
+@register_panel("jail", "Jail", close_label="Return to security")
 def jail_panel(game, state):
     elapsed_seconds = get_elapsed_seconds(game.player_data)
     rows = []
-    for member, is_player in list_prisoners(game.player_data, game.station_crew):
+    for member in list_prisoners(game.player_data):
         sentence = ("held for Central Command" if is_held(member)
                     else f"{format_elapsed(jail_seconds_remaining(member, elapsed_seconds))} remaining")
-        you = " (YOU)" if is_player else ""
         rows.append({
             "name": member["name"],
-            "label": (
-                f"{member.get('name', 'Unknown')} ({member.get('job', 'Unknown')}){you} - "
-                f"{sentence} | Charge: {warrant_reason_text(member)}"
-            ),
+            "label": f"{member['name']} ({member['job']}) - {sentence} | Charge: {warrant_reason_text(member)}",
         })
     return {"rows": rows, "selected": state.get("selected")}
 
@@ -249,14 +242,11 @@ def _selected_prisoner(game, state):
 
 @panel_action("jail")
 def pardon(game, state, args):
-    if is_jailed(game.player_data):
-        game.alert("Pardon", "Prisoners can't sign pardons.", kind="warning")
-        return
     member = _selected_prisoner(game, state)
     if member is None:
         return
     name = member["name"]
-    release_member(member, game=game, show_message=False)
+    release_member(member, game=game)
     game.alert("Pardon", f"{name} has been pardoned and released from jail.")
 
 
@@ -266,4 +256,4 @@ def add_time(game, state, args):
     if member is None:
         return
     add_jail_time(member, get_elapsed_seconds(game.player_data))
-    game.alert("Add Time", f"Added 1 minute to {member.get('name', 'the prisoner')}'s sentence.")
+    game.alert("Add Time", f"Added {counted(ADD_TIME_SECONDS // 60, 'minute')} to {member['name']}'s sentence.")

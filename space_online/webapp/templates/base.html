@@ -17,7 +17,7 @@
       {% if current_user %}
       <span class="account-name">{{ current_user }}</span>
       <form method="post" action="{{ url_for('logout') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {{ csrf_field() }}
         <button class="btn btn-small" type="submit">Log Out</button>
       </form>
       {% endif %}

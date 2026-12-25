@@ -2,6 +2,7 @@
   "use strict";
 
   const TICK_MS = 1000;
+  const REQUEST_TIMEOUT_MS = 10000;
   const screen = document.getElementById("screen");
   const modal = document.getElementById("modal");
   const modalTitle = document.getElementById("modal-title");
@@ -16,6 +17,7 @@
   let pending = Promise.resolve();
   let inFlight = 0;
   let draggingRange = false;
+  let usingKeyboard = false;
   let choice = null;
   let answeringChoice = false;
   let shownChoiceId = null;
@@ -39,7 +41,8 @@
     inFlight += 1;
     pending = pending
       .then(() => send(action, args))
-      .catch(() => {
+      .catch((error) => {
+        console.error(error);
         answeringChoice = false;
         connection.classList.remove("hidden");
       })
@@ -52,14 +55,18 @@
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
       body: JSON.stringify({ action, args: args || {}, hash: screenHash }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    const isJson = (response.headers.get("Content-Type") || "").includes("application/json");
-    if (response.redirected || !isJson) {
-      window.location.href = response.redirected ? response.url : homeUrl;
+    if (response.redirected) {
+      window.location.href = response.url;
       return;
     }
     if (!response.ok) {
       throw new Error(`Request failed: ${response.status}`);
+    }
+    if (!(response.headers.get("Content-Type") || "").includes("application/json")) {
+      window.location.href = homeUrl;
+      return;
     }
     connection.classList.add("hidden");
     applyResponse(await response.json(), action);
@@ -83,11 +90,11 @@
     if (!answeringChoice) {
       choice = data.choice || null;
     }
-    renderModal();
+    renderModal(action !== "tick");
   }
 
   function captureState(preserveInputs) {
-    const state = { inputs: {}, focusId: null, selection: null, windowY: window.scrollY };
+    const state = { inputs: {}, focusId: null, button: null, selection: null, windowY: window.scrollY };
     screen.querySelectorAll("[data-scroll-key]").forEach((el) => {
       scrollMemory[el.dataset.scrollKey] = el.scrollTop;
     });
@@ -95,17 +102,25 @@
       screen.querySelectorAll("input[id]:not([type=range]):not([type=radio]), textarea[id], select[id]").forEach((el) => {
         state.inputs[el.id] = el.value;
       });
-      const active = document.activeElement;
-      if (active && active.id && screen.contains(active)) {
-        state.focusId = active.id;
-        try {
-          state.selection = [active.selectionStart, active.selectionEnd];
-        } catch (_error) {
-          state.selection = null;
-        }
+    }
+    const active = document.activeElement;
+    if (active && active.id && screen.contains(active)) {
+      state.focusId = active.id;
+      try {
+        state.selection = [active.selectionStart, active.selectionEnd];
+      } catch (_error) {
+        state.selection = null;
       }
+    } else if (usingKeyboard && screen.contains(active) && active.matches("button[data-action]")) {
+      state.button = active;
     }
     return state;
+  }
+
+  // Buttons carry no id, so one is the same after a redraw when its action and arguments are.
+  function redrawnButton(old) {
+    return [...screen.querySelectorAll("button[data-action]:enabled")]
+      .find((el) => el.dataset.action === old.dataset.action && el.dataset.args === old.dataset.args);
   }
 
   function restoreState(state) {
@@ -134,6 +149,11 @@
             // Inputs like type=number do not support selection ranges.
           }
         }
+      }
+    } else if (state.button) {
+      const button = redrawnButton(state.button);
+      if (button) {
+        button.focus();
       }
     }
     window.scrollTo(0, state.windowY);
@@ -164,7 +184,7 @@
     if (healthBefore !== null && healthNow !== null && healthNow < healthBefore) {
       flashHurt();
     }
-    if (!fromTick) {
+    if (!fromTick && !screen.contains(document.activeElement)) {
       const autofocus = screen.querySelector("[autofocus]");
       if (autofocus) {
         autofocus.focus();
@@ -174,8 +194,8 @@
     return true;
   }
 
-  // The modal only ever asks a question the game is waiting on. Everything else is in the station log.
-  function renderModal() {
+  // A question the clock raised leaves the keyboard where it is, so a key meant for a field can't answer it.
+  function renderModal(takeFocus) {
     if (!choice) {
       hideModal();
       return;
@@ -201,7 +221,9 @@
       return button;
     }));
     modal.classList.remove("hidden");
-    modalButtons.querySelector("button").focus();
+    if (takeFocus) {
+      modalButtons.querySelector("button").focus();
+    }
   }
 
   function hideModal() {
@@ -283,7 +305,9 @@
     }
   });
 
+  document.addEventListener("keydown", () => { usingKeyboard = true; });
   document.addEventListener("pointerdown", (event) => {
+    usingKeyboard = false;
     if (event.target.matches && event.target.matches('input[type="range"]')) {
       draggingRange = true;
     }
@@ -299,6 +323,6 @@
   }, TICK_MS);
 
   choice = initial.choice || null;
-  renderModal();
+  renderModal(true);
   updateShareTotals();
 })();

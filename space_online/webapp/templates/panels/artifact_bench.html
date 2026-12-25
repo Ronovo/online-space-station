@@ -1,35 +1,26 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Artifact Bench") }}
 <div class="two-columns">
   <fieldset class="group">
     <legend>On the Bench</legend>
-    <div class="listbox short" data-scroll-key="bench">
+    {% call ui.listbox("bench", "The bench is empty. Artifacts come up from the Mining Bay and from Central Command.",
+                       "short") %}
       {% for artifact in p.artifacts %}
         {{ ui.row(artifact.label, "panel.select_artifact", {"index": artifact.index}, artifact.index == p.selected) }}
-      {% else %}
-        <div class="list-item">The bench is empty. Artifacts come up from the Mining Bay and from Central Command.</div>
       {% endfor %}
-    </div>
+    {% endcall %}
   </fieldset>
   <fieldset class="group">
     <legend>Test Rig</legend>
     <div class="toggle-row">
       {% for key, name in p.devices %}
-        {{ ui.btn(name, "panel.set_device", {"name": key}, "btn-toggle btn-small" ~ (" active" if p.device == key else "")) }}
+        {{ ui.toggle(name, "panel.set_device", {"name": key}, p.device == key) }}
       {% endfor %}
     </div>
-    <div class="slider-row">
-      <label for="rig-strength">Strength</label>
-      <input id="rig-strength" type="range" min="1" max="{{ p.max_strength }}" value="{{ p.strength }}" data-action="panel.set_strength">
-      <output for="rig-strength">{{ p.strength }}</output>
-    </div>
+    {{ ui.slider("rig-strength", "Strength", "panel.set_strength", p.strength, p.max_strength, min=1) }}
     <div class="button-row">{{ ui.btn("Run Test", "panel.test", cls="btn-primary") }}</div>
   </fieldset>
 </div>
-<fieldset class="group">
-  <legend>Result</legend>
-  <p class="result">{{ p.result }}</p>
-</fieldset>
+{{ ui.result(p.result) }}
 <form class="form-stack narrow-form" data-action="panel.file_analysis">
   <label>What it is
     <select id="file-kind" name="kind">

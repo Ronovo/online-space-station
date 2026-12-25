@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ initial_state.title }}{% endblock %}
 {% block content %}
-<div id="connection" class="connection hidden">Connection lost. Retrying…</div>
+<div id="connection" class="connection hidden">Connection lost. Your last action may not have gone through.</div>
 <div class="game-window" id="screen" data-act-url="{{ url_for('act') }}" data-home-url="{{ url_for('home') }}">{{ screen_html|safe }}</div>
 
 <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">

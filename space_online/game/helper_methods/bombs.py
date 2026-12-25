@@ -12,16 +12,23 @@ player_data["atmos"] holds, besides what atmos.py and station_air.py keep there:
     range_paid   the blast sizes Central Command has paid the test range bounty for this shift
 """
 
-import copy
 import random
 import uuid
 
 from space_online.game.helper_methods import gas_mix
-from space_online.game.helper_methods.antagonists import ACTS, THREAT_TYPES, _resolve, loose_threats
+from space_online.game.helper_methods.antagonists import (
+    THREAT_TYPES,
+    crew_dies,
+    register_act,
+    resolve_threat,
+    revealed_threats,
+)
+from space_online.game.helper_methods.credits import pay_credits
 from space_online.game.helper_methods.errands import finish_duty, open_duties
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
 from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, start_hazard
-from space_online.game.helper_methods.health_bands import LIMBS, change_limb, limb_label
+from space_online.game.helper_methods.health_bands import LIMBS, add_damage, change_limb, limb_label
+from space_online.game.helper_methods.item_actions import examine_detail, item_action, item_use
 from space_online.game.helper_methods.jail import set_warrant
 from space_online.game.helper_methods.rounds import kill_player
 from space_online.game.helper_methods.ui_panels import (
@@ -29,6 +36,7 @@ from space_online.game.helper_methods.ui_panels import (
     current_feedback,
     panel_action,
     register_panel,
+    select_index,
     set_feedback,
 )
 from space_online.game.maps import donut
@@ -37,17 +45,18 @@ from space_online.game.objects.items import (
     BOMB_ID,
     GAS_TANK_ID,
     TRANSFER_VALVE_ID,
-    _item_at,
     add_to_inventory,
-    examine_detail,
     format_inventory_label,
     get_item_definition,
     inventory_index,
-    item_action,
-    item_use,
+    item_at,
+    item_by_uid,
+    item_rows,
     remove_one_from_inventory,
     stack_into,
+    tank_gauge,
 )
+from space_online.game.objects.mining_items import PLANETS
 
 BOMB_VOLUME = 2 * GAS_TANK["volume"]
 # (size, times the tanks' rated pressure the gas reaches), biggest first. Two tanks at their rating that only mix,
@@ -93,6 +102,10 @@ def _arm(game, bomb, seconds, armed_by):
     bomb["attributes"].update(goes_off_at=get_elapsed_seconds(game.player_data) + seconds, armed_by=armed_by)
 
 
+def _armed(bomb):
+    return bomb["attributes"]["goes_off_at"] is not None
+
+
 def _parts(bomb, keep_gas):
     """The valve and the two Gas Tanks a bomb is made of, the tanks emptied unless keep_gas."""
     tanks = []
@@ -108,24 +121,20 @@ def blast_of(bomb):
     has burned out."""
     mix = gas_mix.empty_mix()
     for side in bomb["attributes"]["contents"]:
-        gas_mix.merge(mix, copy.deepcopy(side))
+        gas_mix.merge(mix, side)
     gas_mix.burn_out(mix)
     over = gas_mix.rupture(mix, BOMB_VOLUME, GAS_TANK["rated"])
     size = next(name for name, times in BLAST_SIZES if over >= times)
     return {"size": size, "temp": mix["temp"], "pressure": gas_mix.pressure(mix, BOMB_VOLUME), "mix": mix}
 
 
-def _threat_loose(player_data):
-    return any(threat["revealed"] for threat in loose_threats(player_data))
-
-
 def _hurt(member, size, harm):
     """Burn a member and hurt one random limb by harm[size]. Returns (burn total, limb, limb total)."""
     burn, limb_damage = harm[size]
-    member["damage"]["burn"] = min(100, member["damage"]["burn"] + burn)
+    _, burned = add_damage(member, "burn", burn)
     limb = random.choice(LIMBS)
     _, total = change_limb(member, limb, -limb_damage)
-    return member["damage"]["burn"], limb, total
+    return burned, limb, total
 
 
 def _hit_player(game, size, temp):
@@ -140,94 +149,96 @@ def _hit_player(game, size, temp):
     game.alert("Explosion", message, kind="error")
 
 
-def _crew_dies(game, npc):
-    """Remove a crew member killed in a blast. One who was secretly a threat takes it with them."""
-    game.station_crew.remove(npc)
-    message = f"{npc['name']} ({npc['job']}) was killed in the blast."
-    game.announce("Explosion", message, kind="error", note=True)
-    for threat in game.player_data["threats"]:
-        if threat["crew_name"] == npc["name"] and not threat["revealed"] and threat["fate"] is None:
-            _resolve(game, threat, "killed by a bomb before it was found out")
-
-
 def _hit_crew(game, size, where):
     for npc in [npc for npc in game.station_crew if donut.location_key(npc["location"]) == where]:
         if size == "Large":
-            _crew_dies(game, npc)
+            crew_dies(game, npc, "killed by a bomb before it was found out")
+            game.announce("Explosion", f"{npc['name']} ({npc['job']}) was killed in the blast.", kind="error",
+                          note=True)
         else:
             _hurt(npc, size, CREW_HARM)
 
 
 def _hit_threats(game, size, where):
-    for threat in loose_threats(game.player_data):
-        if not threat["revealed"] or donut.location_key(threat["location"]) != where:
+    for threat in revealed_threats(game.player_data):
+        if donut.location_key(threat["location"]) != where:
             continue
         threat["hp"] -= round(THREAT_HIT[size] * THREAT_TYPES[threat["type"]]["hp"])
         if threat["hp"] > 0:
             message = f"The blast catches {threat['name']}, which is hurt but still loose."
         else:
-            _resolve(game, threat, "destroyed by a bomb")
+            resolve_threat(game, threat, "destroyed by a bomb")
             message = f"The blast destroys {threat['name']}."
         game.announce("Explosion", message, kind="warning", note=True)
 
 
-def detonate(game, bomb, where):
-    """Open a bomb's valve at a map key. A Dud vents its gas into the station's air and leaves its valve and empty
-    tanks on the floor. A real blast sets a fire in a room (a hull breach when Large) and hits everyone there. A bomb
-    the player armed that goes off while no revealed threat is loose puts a warrant out for them."""
+def detonate(game, bomb, where, carried=False):
+    """Open a bomb's valve at a map key, in the player's inventory when carried. A Dud vents its gas into the
+    station's air and leaves its valve and empty tanks on the floor. A real blast sets a fire in a room (a hull
+    breach when Large) and hits everyone there. A bomb the player armed that goes off while no revealed threat is
+    loose puts a warrant out for them.
+
+    A player who has left the station, for a mining planet or on the shuttle in flight, is only hit by a bomb they
+    carry. One carried down to a planet goes off there and touches nothing on the station. One left lying in
+    Departures misses everyone who left on the shuttle, whose location still reads Departures."""
     player_data = game.player_data
     blast = blast_of(bomb)
     size = blast["size"]
     by_player = bomb["attributes"]["armed_by"] == player_data["name"]
-    place = game.ship_map[where]["name"]
+    expedition = player_data["mining"]["expedition"]
+    in_flight = player_data["round"]["shuttle"]["state"] == "transit"
+    on_planet = carried and bool(expedition)
+    place = f"on {PLANETS[expedition['planet']]['name']}" if on_planet else f"in the {game.ship_map[where]['name']}"
     if size == "Dud":
-        gas_mix.merge(player_data["atmos"]["air"], blast["mix"])
+        if not on_planet:
+            gas_mix.merge(player_data["atmos"]["air"], blast["mix"])
         for part in _parts(bomb, keep_gas=False):
             stack_into(player_data["floor"].setdefault(where, []), part)
-        message = (f"A transfer valve bomb fizzles in the {place}: a Dud at {blast['temp']:.0f} K and "
-                   f"{blast['pressure']:.0f} kPa. Its gas hisses out into the station's air.")
+        vented = "Its gas hisses out." if on_planet else "Its gas hisses out into the station's air."
+        message = (f"A transfer valve bomb fizzles {place}: a Dud at {blast['temp']:.0f} K and "
+                   f"{blast['pressure']:.0f} kPa. {vented}")
     else:
-        message = (f"A transfer valve bomb goes off in the {place}: a {size} blast at {blast['temp']:.0f} K and "
+        message = (f"A transfer valve bomb goes off {place}: a {size} blast at {blast['temp']:.0f} K and "
                    f"{blast['pressure']:.0f} kPa.")
-    if by_player and _threat_loose(player_data):
+    if by_player and revealed_threats(player_data):
         message += " With a threat loose on the station, Security lets it pass."
     elif by_player:
         set_warrant(player_data, CRIME)
         message += " No threat is loose on the station, so it was unauthorized: there is a warrant out for you."
     game.alert("Explosion", message, kind="error" if size != "Dud" else "warning", note=True)
-    if size != "Dud":
+    nobody_there = on_planet or (not carried and in_flight and where == donut.DEPARTURES_KEY)
+    if size != "Dud" and not nobody_there:
         if where in HAZARD_ROOM_KEYS:
             start_hazard(game, where, "breach" if size == "Large" else "fire")
         _hit_crew(game, size, where)
         _hit_threats(game, size, where)
-    if donut.location_key(player_data["location"]) == where and not player_data["mining"]["expedition"]:
+    here = donut.location_key(player_data["location"])
+    if carried or (here == where and not expedition and not in_flight):
         _hit_player(game, size, blast["temp"])
 
 
 def _due(item, elapsed):
-    if item.get("id") != BOMB_ID:
-        return False
-    goes_off_at = item["attributes"]["goes_off_at"]
-    return goes_off_at is not None and elapsed >= goes_off_at
+    return item.get("id") == BOMB_ID and _armed(item) and elapsed >= item["attributes"]["goes_off_at"]
 
 
 def tick_bombs(game):
-    """Set off every armed bomb whose time is up: on the floor where it lies, and in the inventory where the player
-    stands."""
+    """Set off every armed bomb whose time is up: in the inventory where the player stands, in the Quarters storage
+    locker, and on the floor where it lies."""
     player_data = game.player_data
     elapsed = get_elapsed_seconds(player_data)
-    places = [(player_data["inventory"], donut.location_key(player_data["location"])),
-              *((items, key) for key, items in list(player_data["floor"].items()))]
-    for items, where in places:
+    places = [(player_data["inventory"], donut.location_key(player_data["location"]), True),
+              (player_data["locker_inventory"], donut.QUARTERS_KEY, False),
+              *((items, key, False) for key, items in list(player_data["floor"].items()))]
+    for items, where, carried in places:
         for bomb in [item for item in items if _due(item, elapsed)]:
             items.remove(bomb)
-            detonate(game, bomb, where)
+            detonate(game, bomb, where, carried)
 
 
 def floor_label(player_data, item):
     """An item's label where it lies on the floor, with the seconds left on an armed bomb."""
     label = format_inventory_label(item)
-    if item.get("id") == BOMB_ID and item["attributes"]["goes_off_at"] is not None:
+    if item.get("id") == BOMB_ID and _armed(item):
         left = max(0, round(item["attributes"]["goes_off_at"] - get_elapsed_seconds(player_data)))
         label += f" (ticking: {left} s)"
     return label
@@ -235,12 +246,7 @@ def floor_label(player_data, item):
 
 @examine_detail(BOMB_ID)
 def _gauges(bomb):
-    return "Its two tanks' gauges read " + " and ".join(
-        f"{gas_mix.pressure(mix, GAS_TANK['volume']):.1f} kPa" for mix in bomb["attributes"]["contents"]) + "."
-
-
-def _carried_bomb(game, uid):
-    return next((item for item in game.player_data["inventory"] if item.get("uid") == uid), None)
+    return "Its two tanks' gauges read " + " and ".join(map(tank_gauge, bomb["attributes"]["contents"])) + "."
 
 
 @item_action("open_transfer_valve")
@@ -252,16 +258,16 @@ def _ask_open(game, state, item):
 
 @choice_handler("open_bomb_valve")
 def open_bomb_valve(game, uid):
-    bomb = _carried_bomb(game, uid)
+    bomb = item_by_uid(game, uid)
     if bomb is None:
         return
     game.player_data["inventory"].remove(bomb)
     bomb["attributes"]["armed_by"] = game.player_data["name"]
     game.add_note("Opened a transfer valve bomb's valve.")
-    detonate(game, bomb, donut.location_key(game.player_data["location"]))
+    detonate(game, bomb, donut.location_key(game.player_data["location"]), carried=True)
 
 
-@item_action("set_timer", offered=lambda bomb: bomb["attributes"]["goes_off_at"] is None)
+@item_action("set_timer", offered=lambda bomb: not _armed(bomb))
 def _ask_timer(game, state, item):
     game.close_panel("item_actions")
     game.ask("Set Timer", "How long until the valve opens? Drop the bomb and walk away before then.",
@@ -271,7 +277,7 @@ def _ask_timer(game, state, item):
 
 @choice_handler("set_bomb_timer")
 def set_bomb_timer(game, uid, seconds):
-    bomb = _carried_bomb(game, uid)
+    bomb = item_by_uid(game, uid)
     if bomb is None or seconds not in TIMER_SECONDS:
         return
     _arm(game, bomb, seconds, game.player_data["name"])
@@ -279,7 +285,7 @@ def set_bomb_timer(game, uid, seconds):
     game.alert("Transfer Valve Bomb", message, kind="warning", note=True)
 
 
-@item_action("disarm", offered=lambda bomb: bomb["attributes"]["goes_off_at"] is not None)
+@item_action("disarm", offered=_armed)
 def _disarm(game, state, item):
     item["attributes"].update(goes_off_at=None, armed_by=None)
     game.close_panel("item_actions")
@@ -287,6 +293,7 @@ def _disarm(game, state, item):
                note="Disarmed a transfer valve bomb.")
 
 
+@register_act("bomb")
 def _plant_bomb(game, threat):
     """The Traitor leaves a timed bomb on the floor of a random room."""
     room_key = random.choice(HAZARD_ROOM_KEYS)
@@ -295,23 +302,18 @@ def _plant_bomb(game, threat):
     return f"A device has been found ticking in the {name}.", name
 
 
-ACTS["bomb"] = _plant_bomb
-
-
-# --- The transfer valve panel ---------------------------------------------------------------------------------------
-
 def _inventory_rows(game, item_id):
     return [(index, item) for index, item in enumerate(game.player_data["inventory"]) if item.get("id") == item_id]
 
 
 def _tank_label(tank):
     """A Gas Tank's pressure only, as examining it reads."""
-    return f"Gas Tank: {gas_mix.pressure(tank['attributes']['contents'], GAS_TANK['volume']):.1f} kPa"
+    return f"Gas Tank: {tank_gauge(tank['attributes']['contents'])}"
 
 
 def _picked(game, state):
     """The carried Gas Tanks picked for the valve, by inventory index."""
-    return [index for index in state.get("picked", []) if _item_at(game, index, GAS_TANK_ID)]
+    return [index for index in state.get("picked", []) if item_at(game, index, GAS_TANK_ID)]
 
 
 @register_panel("transfer_valve", "Tank Transfer Valve")
@@ -322,12 +324,12 @@ def transfer_valve_panel(game, state):
         return None
     picked = _picked(game, state)
     return {
-        "tanks": [{"index": index, "label": _tank_label(tank)} for index, tank in _inventory_rows(game, GAS_TANK_ID)],
+        "tanks": item_rows(game, lambda item: item["id"] == GAS_TANK_ID, _tank_label),
         "picked": picked,
         "has_valve": valve is not None,
         "can_assemble": valve is not None and len(picked) == 2,
-        "bombs": [{"index": index, "label": format_inventory_label(bomb),
-                   "armed": bomb["attributes"]["goes_off_at"] is not None} for index, bomb in bombs],
+        "bombs": [{"index": index, "label": format_inventory_label(bomb), "armed": _armed(bomb)}
+                  for index, bomb in bombs],
         "feedback": current_feedback(state),
     }
 
@@ -346,7 +348,7 @@ def pick_tank(game, state, args):
     picked = _picked(game, state)
     if index in picked:
         picked.remove(index)
-    elif _item_at(game, index, GAS_TANK_ID):
+    elif item_at(game, index, GAS_TANK_ID):
         picked = (picked + [index])[-2:]
     state["picked"] = picked
 
@@ -357,7 +359,7 @@ def assemble(game, state, args):
     valve = inventory_index(player_data, TRANSFER_VALVE_ID)
     picked = _picked(game, state)
     if valve is None or len(picked) != 2:
-        set_feedback(state, "Pick two Gas Tanks you carry, and carry a Tank Transfer Valve.", "orange")
+        set_feedback(state, "Pick two Gas Tanks you carry, and carry a Tank Transfer Valve.", "warn")
         return
     mixes = [player_data["inventory"][index]["attributes"]["contents"] for index in picked]
     for index in sorted([valve, *picked], reverse=True):
@@ -370,9 +372,11 @@ def assemble(game, state, args):
 
 @panel_action("transfer_valve")
 def take_apart(game, state, args):
-    bomb = _item_at(game, int(args["index"]), BOMB_ID)
-    if bomb is None or bomb["attributes"]["goes_off_at"] is not None:
-        set_feedback(state, "Disarm the bomb before you take it apart.", "orange")
+    bomb = item_at(game, int(args["index"]), BOMB_ID)
+    if bomb is None:
+        return
+    if _armed(bomb):
+        set_feedback(state, "Disarm the bomb before you take it apart.", "warn")
         return
     game.player_data["inventory"].remove(bomb)
     for part in _parts(bomb, keep_gas=True):
@@ -382,15 +386,12 @@ def take_apart(game, state, args):
     set_feedback(state, "You take the tanks off the valve.")
 
 
-# --- The test range -------------------------------------------------------------------------------------------------
-
 @register_panel("bomb_range", "Test Range")
 def bomb_range_panel(game, state):
-    selected = _item_at(game, state.get("selected"), BOMB_ID)
+    selected = item_at(game, state.get("selected"), BOMB_ID)
     paid = game.player_data["atmos"]["range_paid"]
     return {
-        "bombs": [{"index": index, "label": format_inventory_label(bomb)}
-                  for index, bomb in _inventory_rows(game, BOMB_ID)],
+        "bombs": item_rows(game, lambda item: item["id"] == BOMB_ID),
         "selected": state.get("selected") if selected else None,
         "bounties": [{"size": size, "credits": credits, "paid": size in paid} for size, credits in RANGE_BOUNTY.items()],
         "log": state.get("log", []),
@@ -398,9 +399,7 @@ def bomb_range_panel(game, state):
     }
 
 
-@panel_action("bomb_range")
-def select_bomb(game, state, args):
-    state["selected"] = int(args["index"])
+panel_action("bomb_range", "select_bomb")(select_index)
 
 
 def _pay_bounty(game, size):
@@ -409,7 +408,7 @@ def _pay_bounty(game, size):
     if size not in RANGE_BOUNTY or size in paid:
         return ""
     paid.append(size)
-    game.player_data["credits"] += RANGE_BOUNTY[size]
+    pay_credits(game.player_data, RANGE_BOUNTY[size])
     return f" Central Command pays its {RANGE_BOUNTY[size]} credit bounty for a first {size} blast."
 
 
@@ -418,9 +417,9 @@ def run_test(game, state, args):
     """Set the picked bomb off on the range, where it harms nothing: it is used up, and its valve and empty tanks
     come back."""
     player_data = game.player_data
-    bomb = _item_at(game, state.get("selected"), BOMB_ID)
+    bomb = item_at(game, state.get("selected"), BOMB_ID)
     if bomb is None:
-        set_feedback(state, "Pick a Transfer Valve Bomb you carry first.", "orange")
+        set_feedback(state, "Pick a Transfer Valve Bomb you carry first.", "warn")
         return
     player_data["inventory"].remove(bomb)
     state.pop("selected")

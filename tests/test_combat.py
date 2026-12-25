@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import fix_random, give, hold, last_message, new_game
+from helpers import choose, fix_random, give, hold, last_message, messages, new_game, panel
 from space_online.game.helper_methods import combat
 from space_online.game.helper_methods.combat import (
     COUNTER_MULTIPLIER,
@@ -12,25 +12,25 @@ from space_online.game.helper_methods.combat import (
     UNARMED_ATTACK,
     attack_power,
     block_percent,
-    register_fight,
     start_fight,
     tick_fight,
 )
 from space_online.game.helper_methods.health_bands import overall_health
 from space_online.game.objects.items import get_item_definition
 
-ENDINGS = []
-register_fight("drill", lambda game, fight, how: ENDINGS.append(("won", how, fight["enemy"]["name"])),
-               lambda game, fight: ENDINGS.append(("lost", fight["enemy"]["name"])))
-
 
 @pytest.fixture(autouse=True)
-def fresh_endings():
-    ENDINGS.clear()
+def endings(monkeypatch):
+    """How each fight of the tests' own kind, "drill", ended."""
+    ended = []
+    monkeypatch.setitem(combat.FIGHT_ENDINGS, "drill", (
+        lambda game, fight, how: ended.append(("won", how, fight["enemy"]["name"])),
+        lambda game, fight: ended.append(("lost", fight["enemy"]["name"]))))
+    return ended
 
 
-def rolls(monkeypatch, randint=lambda low, high: low):
-    fix_random(monkeypatch, combat, randint=randint)
+def rolls(monkeypatch, randint=lambda low, high: low, **fixed):
+    fix_random(monkeypatch, combat, randint=randint, **fixed)
 
 
 def fighting(monkeypatch, hp=30, humanoid=True, extra=None, **hands):
@@ -95,10 +95,10 @@ def test_attacking_hurts_the_enemy_and_it_hits_back(monkeypatch):
     assert fight(game)["log"] == ["You hit the dummy for 15.", "The dummy hits your head for 6. It is at 94%."]
 
 
-def test_beating_the_enemy_ends_the_fight(monkeypatch):
+def test_beating_the_enemy_ends_the_fight(monkeypatch, endings):
     game = fighting(monkeypatch, left="energy_sword", right="pickaxe")
     game.perform("fight.attack", {})
-    assert (fight(game), ENDINGS) == (None, [("won", "beaten", "the dummy")])
+    assert (fight(game), endings) == (None, [("won", "beaten", "the dummy")])
     assert game.player_data["limbs"]["head"] == 100
     assert screen(game)["type"] == "quarters"
 
@@ -132,11 +132,11 @@ def test_some_enemies_burn_or_poison(monkeypatch):
     assert fight(game)["log"][-1] == "The dummy hits your head for 3. It is at 97%. You take 3% burn damage."
 
 
-def test_taking_too_much_loses_the_fight(monkeypatch):
+def test_taking_too_much_loses_the_fight(monkeypatch, endings):
     game = fighting(monkeypatch)
     game.player_data["limbs"] = {limb: DEFEAT_HEALTH for limb in game.player_data["limbs"]}
     game.perform("fight.block", {})
-    assert (fight(game), ENDINGS) == (None, [("lost", "the dummy")])
+    assert (fight(game), endings) == (None, [("lost", "the dummy")])
 
 
 def in_transit(game):
@@ -164,13 +164,13 @@ def test_aboard_the_shuttle_in_flight_the_enemy_does_not_wait_for_the_player(mon
     assert game.player_data["limbs"]["head"] == 82
 
 
-def test_a_fight_left_alone_in_flight_is_lost(monkeypatch):
+def test_a_fight_left_alone_in_flight_is_lost(monkeypatch, endings):
     game = in_transit(fighting(monkeypatch))
     game.player_data["limbs"] = {limb: DEFEAT_HEALTH for limb in game.player_data["limbs"]}
     wait(game, TRANSIT_ENEMY_TURN_SECONDS)
-    assert (fight(game), ENDINGS) == (None, [("lost", "the dummy")])
+    assert (fight(game), endings) == (None, [("lost", "the dummy")])
     wait(game, TRANSIT_ENEMY_TURN_SECONDS)
-    assert ENDINGS == [("lost", "the dummy")]
+    assert endings == [("lost", "the dummy")]
 
 
 def test_on_the_station_the_enemy_waits_for_the_player(monkeypatch):
@@ -205,17 +205,17 @@ def test_stunning_needs_a_baton_in_hand(monkeypatch):
     assert (fight(game)["stunned"], fight(game)["log"]) == (0, ["A dummy squares up to you."])
 
 
-def test_handcuffs_arrest_a_stunned_humanoid(monkeypatch):
+def test_handcuffs_arrest_a_stunned_humanoid(monkeypatch, endings):
     game = give(fighting(monkeypatch, hp=200, left="stun_baton"), "handcuffs")
     assert {"label": "Cuff", "action": "fight.cuff"} in screen(game)["actions"]
     game.perform("fight.cuff", {})
     assert last_message(game) == ("Handcuffs", "The dummy won't hold still. Stun them first.")
     game.perform("fight.stun", {})
     game.perform("fight.cuff", {})
-    assert (fight(game), ENDINGS) == (None, [("won", "cuffed", "the dummy")])
+    assert (fight(game), endings) == (None, [("won", "cuffed", "the dummy")])
 
 
-def test_handcuffs_are_no_use_without_them_or_on_something_that_is_not_humanoid(monkeypatch):
+def test_handcuffs_are_no_use_without_them_or_on_something_that_is_not_humanoid(monkeypatch, endings):
     game = give(fighting(monkeypatch, hp=200, humanoid=False, left="stun_baton"), "handcuffs")
     assert "Cuff" not in [action["label"] for action in screen(game)["actions"]]
     game.perform("fight.stun", {})
@@ -224,18 +224,22 @@ def test_handcuffs_are_no_use_without_them_or_on_something_that_is_not_humanoid(
     game = fighting(monkeypatch, hp=200, left="stun_baton")
     game.perform("fight.stun", {})
     game.perform("fight.cuff", {})
-    assert (fight(game) is not None, ENDINGS) == (True, [])
+    assert (fight(game) is not None, endings) == (True, [])
 
 
 def test_a_fight_cannot_be_walked_away_from_but_hands_can_be_changed(monkeypatch):
     game = give(fighting(monkeypatch, hp=200), "pickaxe")
     location = dict(game.player_data["location"])
-    for action in ("game.move", "game.character_sheet", "game.save_and_exit", "room.door", "room.bed"):
-        game.perform(action, {"direction": "north"})
-    assert (game.player_data["location"], game.ui["panels"], game.redirect) == (location, [], None)
+    for action in ("game.character_sheet", "game.save_and_exit", "room.bed", "room.door"):
+        game.perform(action, {})
+    assert (game.player_data["location"], game.player_data["resting"], game.ui["panels"], game.redirect) == (
+        location, False, [], None)
+    game.player_data["location"] = {"x": 0, "y": 0}
+    game.perform("game.move", {"direction": "north"})
+    assert game.player_data["location"] == {"x": 0, "y": 0}
 
     game.perform("game.hands", {})
-    assert game.view()["panel"]["type"] == "hands"
+    assert panel(game)["type"] == "hands"
     game.perform("fight.attack", {})
     assert fight(game)["enemy"]["hp"] == 200
     game.perform("panel.select", {"index": 0})
@@ -246,20 +250,30 @@ def test_a_fight_cannot_be_walked_away_from_but_hands_can_be_changed(monkeypatch
     assert fight(game)["enemy"]["hp"] == 185
 
 
+def test_a_question_and_a_fight_do_not_lock_each_other_out(monkeypatch):
+    game = fighting(monkeypatch, hp=200)
+    game.ask("Locked", "The door is locked.", [("Leave It", None, None)])
+    game.perform("fight.attack", {})
+    assert fight(game)["enemy"]["hp"] == 200
+    choose(game, "Leave It")
+    game.perform("fight.attack", {})
+    assert (game.view()["choice"], fight(game)["enemy"]["hp"]) == (None, 200 - UNARMED_ATTACK)
+
+
 def test_starting_a_fight_closes_whatever_was_open(monkeypatch):
     game = new_game()
     game.perform("game.character_sheet", {})
     rolls(monkeypatch)
     start_fight(game, "drill", {"name": "the dummy", "hp": 5, "attack": (1, 1), "extra": None, "humanoid": True},
                 "It attacks!")
-    assert (game.ui["panels"], game.view()["panel"]) == ([], None)
+    assert (game.ui["panels"], panel(game)) == ([], None)
 
 
 def test_fight_actions_do_nothing_outside_a_fight(monkeypatch):
     game = new_game()
     for action in ("attack", "block", "stun", "cuff"):
         game.perform(f"fight.{action}", {})
-    assert (game._messages, fight(game)) == ([], None)
+    assert (messages(game), fight(game)) == ([], None)
     game = fighting(monkeypatch)
     game.perform("fight.flee", {})
     assert fight(game)["log"] == ["A dummy squares up to you."]

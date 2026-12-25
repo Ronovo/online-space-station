@@ -1,24 +1,25 @@
 {% import "game/_ui.html" as ui %}
-{% call ui.panel_header("Crew Vitals Monitor") %}
-  {{ ui.btn("Hide Details" if p.details else "Show Details", "panel.toggle_details", cls="btn-small") }}
-{% endcall %}
 <div class="vitals-list" data-scroll-key="vitals">
   {% for member in p.crew %}
   <div class="vitals-row{% if loop.index0 is odd %} alt{% endif %}">
     <div class="vitals-compact">
       <span class="{% if member.is_player %}player-name{% endif %}">{{ member.name }} ({{ member.job }})</span>
-      <span class="status-badge" style="background: {{ member.status_color }}">{{ member.status }}</span>
+      <span class="status-badge tone-{{ member.status_tone }}">{{ member.status }}</span>
       {% if member.can_treat %}{{ ui.btn("Treat", "panel.treat", {"name": member.name}, "btn-small") }}{% endif %}
     </div>
     {% if p.details %}
-    <div class="vitals-detail">
+    <div>
       <p class="detail-title">Limb Health:</p>
       <div class="detail-grid">
-        {% for limb in member.limbs %}<span style="color: {{ limb.color }}">{{ limb.name }}: {{ limb.health }}%</span>{% endfor %}
+        {% for limb in member.limbs %}
+        <span class="tone-{{ limb.tone }}">{{ limb.name }}: {{ limb.health }}%</span>
+        {% endfor %}
       </div>
       <p class="detail-title">Other Damage:</p>
       <div class="detail-grid">
-        {% for d in member.damage %}<span style="color: {{ d.color }}">{{ d.icon }} {{ d.name }}: {{ "%.1f"|format(d.value) }}%</span>{% endfor %}
+        {% for d in member.damage %}
+        <span class="tone-{{ d.tone }}">{{ d.icon }} {{ d.name }}: {{ "%.1f"|format(d.value) }}%</span>
+        {% endfor %}
       </div>
     </div>
     {% endif %}

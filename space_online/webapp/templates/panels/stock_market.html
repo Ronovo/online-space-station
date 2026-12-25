@@ -1,8 +1,9 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Stock Market", "Back to PDA" if p.read_only else "Back to Computer") }}
 <div class="stat-row">
   <div class="stat"><span class="stat-label">Cycle</span><span class="stat-value">{{ p.cycle }}</span></div>
-  <div class="stat"><span class="stat-label">Market</span><span class="stat-value" style="color: {{ p.timer.color }}">{{ p.timer.text }}</span></div>
+  <div class="stat">
+    <span class="stat-label">Market</span><span class="stat-value tone-{{ p.timer.tone }}">{{ p.timer.text }}</span>
+  </div>
   <div class="stat"><span class="stat-label">Credits</span><span class="stat-value">{{ "%.2f"|format(p.credits) }}</span></div>
   <div class="stat"><span class="stat-label">Portfolio</span><span class="stat-value">{{ "%.2f"|format(p.portfolio_value) }}</span></div>
 </div>
@@ -12,26 +13,26 @@
     <p class="filter-label">{{ label }}</p>
     <div class="toggle-row">
       {% for value, option_label in options %}
-        {{ ui.btn(option_label, "panel.set_filter", {"group": group, "value": value}, "btn-toggle" ~ (" active" if p.filters[group] == value else "")) }}
+        {{ ui.toggle(option_label, "panel.set_filter", {"group": group, "value": value}, p.filters[group] == value,
+                     small=False) }}
       {% endfor %}
     </div>
     {% endfor %}
 
-    <div class="listbox company-list" data-scroll-key="companies">
+    {% call ui.listbox("companies", "No companies match these filters.", "company-list") %}
       {% for company in p.companies %}
-      <button type="button" class="list-row company-row{% if company.name == p.selected %} selected{% endif %}" data-action="panel.select" data-args='{{ {"name": company.name}|tojson }}'>
-        <span class="company-name">{{ company.name }}{% if company.owned %} <span class="company-owned">x{{ company.owned }}</span>{% endif %}</span>
+      {% call ui.row(None, "panel.select", {"name": company.name}, company.name == p.selected, "company-row") %}
+        <span>{{ company.name }}
+          {%- if company.owned %} <span class="company-owned">x{{ company.owned }}</span>{% endif %}</span>
         <span class="company-price">{{ "%.2f"|format(company.price) }}</span>
         <span class="company-change trend-{{ company.trend }}">{{ "%+.1f"|format(company.change_pct) }}%</span>
-      </button>
-      {% else %}
-      <div class="list-empty">No companies match these filters.</div>
+      {% endcall %}
       {% endfor %}
-    </div>
+    {% endcall %}
     <div class="stack">{{ ui.btn("View Trade History", "panel.history", cls="btn-wide") }}</div>
   </div>
 
-  <div class="market-right">
+  <div>
     <fieldset class="group">
       <legend>Market News</legend>
       {% for item in p.news %}
@@ -47,7 +48,9 @@
       <legend>{{ p.detail.name }}</legend>
       <div class="market-header">
         <p>Price: {{ "%.2f"|format(p.detail.price) }}</p>
-        <p style="color: {{ p.detail.change_color }}">Change: {{ "%.2f"|format(p.detail.change) }} ({{ "%.2f"|format(p.detail.change_pct) }}%)</p>
+        <p class="tone-{{ p.detail.change_tone }}">
+          Change: {{ "%.2f"|format(p.detail.change) }} ({{ "%.2f"|format(p.detail.change_pct) }}%)
+        </p>
         <p>Owned: {{ p.detail.owned }}</p>
         <p>Value: {{ "%.2f"|format(p.detail.total_value) }}</p>
       </div>
@@ -63,7 +66,7 @@
         {% endfor %}
         <text x="{{ (c.left + c.right) / 2 }}" y="{{ c.height - 6 }}" text-anchor="middle" class="chart-axis">Cycles</text>
         <text x="14" y="{{ (c.top + c.bottom) / 2 }}" text-anchor="middle" class="chart-axis" transform="rotate(-90 14 {{ (c.top + c.bottom) / 2 }})">Price</text>
-        <polyline points="{{ c.points }}" fill="none" stroke="{{ c.color }}" stroke-width="2"/>
+        <polyline class="chart-line tone-{{ c.tone }}" points="{{ c.points }}"/>
       </svg>
       {% if p.read_only %}
       <p class="small muted">Your PDA only shows the market. Trade at the computer in your quarters.</p>
@@ -71,16 +74,17 @@
       <form class="trade-form">
         <div class="trade-line">
           <label for="shares-input">Shares:</label>
-          <input id="shares-input" name="shares" type="number" min="1" step="1" value="1" list="share-options"
-                 data-share-input data-price="{{ p.detail.price }}" data-credits="{{ p.credits }}" data-owned="{{ p.detail.owned }}">
+          <input id="shares-input" name="shares" type="number" min="1" max="{{ p.max_shares }}" step="1"
+                 value="{{ p.shares }}" list="share-options" data-share-input data-price="{{ p.detail.price }}"
+                 data-credits="{{ p.credits }}" data-owned="{{ p.detail.owned }}">
           <datalist id="share-options">{% for n in p.share_options %}<option value="{{ n }}">{% endfor %}</datalist>
           <span data-share-total>Total: 0.00</span>
         </div>
         <div class="trade-line">
           <button type="button" class="btn btn-small" data-set-input="shares-input" data-value="{{ p.detail.max_buy }}">Max Buy ({{ p.detail.max_buy }})</button>
           <button type="button" class="btn btn-small" data-set-input="shares-input" data-value="{{ p.detail.max_sell }}">Max Sell ({{ p.detail.max_sell }})</button>
-          <button type="button" class="btn btn-buy" data-action="panel.buy" data-args="{}" data-share-buy>Buy</button>
-          <button type="button" class="btn btn-sell" data-action="panel.sell" data-args="{}" data-share-sell>Sell</button>
+          {{ ui.btn("Buy", "panel.buy", cls="btn-buy", attrs="data-share-buy") }}
+          {{ ui.btn("Sell", "panel.sell", cls="btn-sell", attrs="data-share-sell") }}
         </div>
       </form>
       {% endif %}

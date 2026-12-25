@@ -1,5 +1,4 @@
 import copy
-import time
 
 import pytest
 from flask import render_template
@@ -18,17 +17,22 @@ from helpers import (
     messages,
     new_game,
     notes,
+    open_station,
     pda_messages,
+    prefer,
     pure,
     select_item,
     stale_air,
+    station,
     tank_item,
     tank_mix,
+    threat,
+    tick_after,
 )
 from space_online.game import main
 from space_online.game.character_methods import character_creation
 from space_online.game.helper_methods import antagonists, gas_mix
-from space_online.game.helper_methods.antagonists import ACTS, CONTAMINATE_MOLES, OBJECTIVES, THREAT_TYPES
+from space_online.game.helper_methods.antagonists import ACTS, CONTAMINATE_MOLES, THREAT_TYPES, tick_threats
 from space_online.game.helper_methods.atmos import connect
 from space_online.game.helper_methods.crew_work import ATMOSPHERICS_WORK_SECONDS, CREW_WORK, tick_crew_work
 from space_online.game.helper_methods.hazards import (
@@ -144,8 +148,6 @@ def fill_reservoir(game, fractions, moles=RESERVOIR_FILL):
     return game
 
 
-# --- The tuning ----------------------------------------------------------------------------------------------------
-
 def test_a_full_crew_is_the_largest_a_shift_has_and_the_smallest_is_two_short(monkeypatch):
     largest = character_creation.EXTRA_CREW_RANGE[1]
     smallest = character_creation.EXTRA_CREW_RANGE[0]
@@ -190,13 +192,11 @@ def test_a_smaller_crew_makes_the_air_last_longer():
     assert run(game, AIR_LASTS_SECONDS + 5) is None
 
 
-# --- The reservoir changes the air ---------------------------------------------------------------------------------
-
 def test_a_reservoir_of_carbon_dioxide_suffocates_the_crew():
     game = fill_reservoir(full_station(10), {"Carbon Dioxide": 1})
     assert run(game, 120) is not None
     assert next(row for row in readings(air(game)) if row["name"] == "Carbon Dioxide")["past"]
-    apply_oxygen_tick(game.player_data, game.station_crew, 60)
+    apply_oxygen_tick(game.player_data, 60)
     assert {member["damage"]["oxygen"] > 0 for member in [game.player_data, *game.station_crew]} == {True}
 
 
@@ -205,7 +205,7 @@ def test_plasma_in_the_reservoir_poisons_everyone():
     run(game, 300)
     effects = breath_effects(air(game))
     assert (effects["oxygen"], effects["poison"] > 0) == (None, True)
-    apply_oxygen_tick(game.player_data, game.station_crew, 60)
+    apply_oxygen_tick(game.player_data, 60)
     assert {(member["damage"]["poison"] > 0, member["damage"]["oxygen"])
             for member in [game.player_data, *game.station_crew]} == {(True, 0)}
 
@@ -213,7 +213,7 @@ def test_plasma_in_the_reservoir_poisons_everyone():
 def test_poison_damage_stops_at_the_top():
     game = fill_air(new_game(), {"Plasma": 0.5, "Oxygen": 0.5})
     game.player_data["damage"]["poison"] = 99
-    apply_oxygen_tick(game.player_data, [], 600)
+    apply_oxygen_tick(game.player_data, 600)
     assert game.player_data["damage"]["poison"] == 100
 
 
@@ -221,7 +221,7 @@ def test_poison_damage_stops_at_the_top():
 def test_extra_oxygen_makes_oxygen_damage_wear_off_twice_as_fast(fractions, recovered):
     game = fill_air(new_game(), fractions)
     game.player_data["damage"]["oxygen"] = 20
-    apply_oxygen_tick(game.player_data, [], 10 * RECOVERY_SECONDS_PER_PERCENT)
+    apply_oxygen_tick(game.player_data, 10 * RECOVERY_SECONDS_PER_PERCENT)
     assert game.player_data["damage"]["oxygen"] == 20 - recovered
 
 
@@ -229,11 +229,9 @@ def test_oxygen_damage_gets_worse_the_further_past_the_limit():
     thin = fill_air(new_game(), {"Oxygen": 0.15, "Nitrogen": 0.85})
     none = stale_air(new_game())
     for game in (thin, none):
-        apply_oxygen_tick(game.player_data, [], 60)
+        apply_oxygen_tick(game.player_data, 60)
     assert (thin.player_data["damage"]["oxygen"], none.player_data["damage"]["oxygen"]) == (16, 32)
 
-
-# --- Hazards and the air -------------------------------------------------------------------------------------------
 
 def test_an_open_breach_drains_the_reservoir_and_sealing_it_stops_that():
     quiet, breached = full_station(10), full_station(10)
@@ -317,8 +315,6 @@ def test_too_little_fuel_or_no_spark_and_nothing_flashes(fractions, hazard):
     assert "Plasma" in air(game)["moles"] and game.player_data["damage"]["burn"] == 0
 
 
-# --- Venting -------------------------------------------------------------------------------------------------------
-
 def test_venting_the_station_asks_first_then_clears_a_contaminant():
     game = fill_air(at_atmospherics_station("air_monitor"), {"Plasma": 0.1, "Oxygen": 0.21, "Nitrogen": 0.69})
     game.perform("panel.vent", {})
@@ -337,8 +333,6 @@ def test_venting_the_station_asks_first_then_clears_a_contaminant():
     assert not contaminated(air(game))
     assert gas_mix.pressure(air(game), STATION_AIR["volume"]) == pytest.approx(STANDARD_PRESSURE)
 
-
-# --- The Air Monitor and the Reservoir -----------------------------------------------------------------------------
 
 def test_the_air_monitor_reads_the_air_against_every_limit():
     game = fill_air(at_atmospherics_station("air_monitor"), {"Oxygen": 0.4, "Nitrogen": 0.55, "Carbon Dioxide": 0.05})
@@ -400,8 +394,6 @@ def test_drawing_off_moves_reservoir_gas_into_the_canister_which_can_rupture():
     assert gas_mix.total_moles(reservoir(game)) == pytest.approx(RESERVOIR_FILL - 5500)
 
 
-# --- Breathing from a Gas Tank -------------------------------------------------------------------------------------
-
 def tank_kpa(tank):
     return gas_mix.pressure(tank["attributes"]["contents"], GAS_TANK["volume"])
 
@@ -428,7 +420,7 @@ def test_with_life_support_off_an_open_oxygen_tank_in_hand_keeps_you_breathing_u
     tank = tank_item(tank_mix("Oxygen"), valve_open=True)
     game.player_data["hands"]["right"] = tank
     for _ in range(TANK_LASTS_SECONDS - 1):
-        apply_oxygen_tick(game.player_data, game.station_crew, 1)
+        apply_oxygen_tick(game.player_data, 1)
         tick_air(game, 1)
     assert game.player_data["damage"]["oxygen"] == 0
     assert game.station_crew[0]["damage"]["oxygen"] > 0
@@ -437,7 +429,7 @@ def test_with_life_support_off_an_open_oxygen_tank_in_hand_keeps_you_breathing_u
 
     tick_air(game, 2)
     assert (tank_kpa(tank), messages(game)[-1]) == (0, ("Gas Tank", TANK_EMPTY_TEXT))
-    apply_oxygen_tick(game.player_data, game.station_crew, 60)
+    apply_oxygen_tick(game.player_data, 60)
     assert game.player_data["damage"]["oxygen"] > 0
 
 
@@ -450,7 +442,7 @@ def test_a_closed_tank_or_one_in_the_inventory_does_nothing(where, valve_open):
     else:
         game.player_data["inventory"].append(tank)
     tick_air(game, 60)
-    apply_oxygen_tick(game.player_data, game.station_crew, 60)
+    apply_oxygen_tick(game.player_data, 60)
     assert tank_kpa(tank) == pytest.approx(GAS_TANK["rated"])
     assert game.player_data["damage"]["oxygen"] > 0
 
@@ -458,7 +450,7 @@ def test_a_closed_tank_or_one_in_the_inventory_does_nothing(where, valve_open):
 def test_a_plasma_tank_poisons_whoever_breathes_it():
     game = new_game()
     game.player_data["hands"]["left"] = tank_item(tank_mix("Plasma"), valve_open=True)
-    apply_oxygen_tick(game.player_data, game.station_crew, 60)
+    apply_oxygen_tick(game.player_data, 60)
     assert (game.player_data["damage"]["poison"] > 0, game.player_data["damage"]["oxygen"] > 0) == (True, True)
     assert game.station_crew[0]["damage"] == {"burn": 0, "poison": 0, "oxygen": 0}
 
@@ -480,8 +472,6 @@ def test_the_character_sheet_says_when_you_breathe_from_a_tank():
     game.player_data["hands"]["left"] = tank_item(tank_mix("Oxygen"), valve_open=True)
     assert ctx(game)["tank_kpa"] == pytest.approx(GAS_TANK["rated"])
 
-
-# --- Nitrous Oxide -------------------------------------------------------------------------------------------------
 
 LAUGHING_AIR = {"Nitrous Oxide": 0.1, "Oxygen": 0.21, "Nitrogen": 0.69}
 
@@ -506,19 +496,18 @@ def test_while_you_lose_time_the_whole_station_runs_on_ahead(monkeypatch):
     game = fill_air(new_game(), LAUGHING_AIR)
     deltas = []
     monkeypatch.setattr(main, "tick_needs", lambda game, delta_seconds: deltas.append(delta_seconds))
-    game.player_data["game_clock"]["last_real_time"] = time.time() - 2
-    game.tick()
+    tick_after(game, 2)
     elapsed = game.player_data["game_clock"]["elapsed_seconds"]
     assert elapsed == pytest.approx(2 * N2O_TIME_FACTOR, abs=0.5)
     assert deltas == [pytest.approx(elapsed)]
 
 
 def test_the_crew_walk_the_factors_worth_of_steps(monkeypatch):
-    game = new_game()
+    game = fill_air(new_game(), LAUGHING_AIR)
     steps = []
     monkeypatch.setattr(main, "step_crew", lambda game: steps.append("crew"))
     monkeypatch.setattr(main, "step_threats", lambda game: steps.append("threats"))
-    game._tick_npc_move(N2O_TIME_FACTOR)
+    tick_after(game, 2)
     assert steps == ["crew", "threats"] * N2O_TIME_FACTOR
 
 
@@ -535,8 +524,6 @@ def test_npc_crew_fall_asleep_in_nitrous_oxide_and_wake_when_it_clears():
     tick_air(game, 1)
     assert (npc["asleep"], can_work(npc)) == (False, True)
 
-
-# --- The Scientist on post -----------------------------------------------------------------------------------------
 
 def atmospherics_turn(game):
     game.player_data["crew_work"] = {room_key: 10 ** 9 for _, room_key in CREW_WORK if room_key != ATMOSPHERICS_KEY}
@@ -575,7 +562,7 @@ def test_the_scientist_leaves_a_healthy_station_alone():
 
 
 def test_nobody_tends_the_air_for_a_scientist_posted_to_atmospherics():
-    game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
+    game = new_game("Science", "Scientist", post_key=ATMOSPHERICS_KEY)
     fill_reservoir(game, AIR, RESERVOIR_FILL * 0.1)
     atmospherics_turn(game)
     assert reservoir_share(reservoir(game)) == pytest.approx(0.1)
@@ -593,15 +580,19 @@ def test_only_a_gas_that_isnt_part_of_air_contaminates_it():
     assert contaminated(gas_mix.mix_of({"Nitrous Oxide": 0.1, "Nitrogen": 0.9}, AIR_MOLES, ROOM_TEMP))
 
 
-# --- The Traitor ---------------------------------------------------------------------------------------------------
-
 def traitor_in(game, job):
-    return {"type": "Traitor", "crew_name": crew(game, job)["name"], "revealed": False}
+    return threat("Traitor", crew(game, job)["name"])
 
 
-def test_the_traitor_can_contaminate_the_reservoir_and_it_counts_as_sabotage():
-    assert "contaminate" in THREAT_TYPES["Traitor"]["acts"]
-    assert "contaminate" in OBJECTIVES["sabotage"]["acts"]
+def test_the_traitor_can_contaminate_the_reservoir_and_it_counts_as_sabotage(monkeypatch):
+    game = station()
+    traitor = traitor_in(game, "Scientist")
+    game.player_data["threats"].append(traitor)
+    fix_random(monkeypatch, antagonists, pick=prefer("contaminate"))
+    tick_threats(game)
+    assert reservoir_tainted(reservoir(game))
+    assert game.player_data["incidents"][-1]["what"] == "Someone has tampered with the life support reservoir."
+    assert traitor["objective"]["progress"] == 1
     assert "contaminate" not in THREAT_TYPES["Rogue Bot"]["acts"]
 
 
@@ -622,23 +613,21 @@ def test_a_traitor_without_access_or_out_in_the_open_cannot():
     assert not reservoir_tainted(reservoir(game))
 
 
-# --- Station Status and the PDA ------------------------------------------------------------------------------------
-
 def test_station_status_reads_the_air_and_the_reservoir():
     game = fill_reservoir(new_game(), AIR, RESERVOIR_FILL / 2)
-    air_line = collect_station_status(game.player_data, game.station_crew)["power"]["air"]
+    air_line = collect_station_status(game.player_data)["power"]["air"]
     assert air_line == {"oxygen": pytest.approx(21), "pressure": pytest.approx(STANDARD_PRESSURE),
-                        "reservoir": pytest.approx(50)}
+                        "reservoir": pytest.approx(50), "tone": "ok"}
 
 
-@pytest.mark.parametrize("fractions, threat", [
+@pytest.mark.parametrize("fractions, level", [
     (AIR, "safe"),
     ({"Oxygen": 0.15, "Nitrogen": 0.85}, "damaging"),
     ({"Oxygen": 0.21, "Plasma": PLASMA_MAX * 8 / STANDARD_PRESSURE, "Nitrogen": 0.7}, "emergency"),
     ({"Nitrogen": 1}, "emergency"),
 ])
-def test_how_bad_the_air_is(fractions, threat):
-    assert air_threat(gas_mix.mix_of(fractions, AIR_MOLES, ROOM_TEMP)) == threat
+def test_how_bad_the_air_is(fractions, level):
+    assert air_threat(gas_mix.mix_of(fractions, AIR_MOLES, ROOM_TEMP)) == level
 
 
 AIR_NEEDS = [
@@ -656,7 +645,7 @@ AIR_NEEDS = [
 @pytest.mark.parametrize("trouble, expected", AIR_NEEDS)
 def test_the_atmospherics_scientist_and_the_engineer_hear_when_the_air_needs_them(department, job, post, trouble,
                                                                                   expected):
-    game = new_game(department, job, post=post)
+    game = new_game(department, job, post_key=post)
     tick_pda_needs(game)
     trouble(game)
     tick_pda_needs(game)
@@ -664,7 +653,7 @@ def test_the_atmospherics_scientist_and_the_engineer_hear_when_the_air_needs_the
 
 
 def test_scientists_in_the_other_labs_hear_nothing_about_the_air():
-    game = stale_air(new_game("Science", "Scientist", post=next(
+    game = stale_air(new_game("Science", "Scientist", post_key=next(
         room_key for job, room_key in CREW_WORK if job == "Scientist" and room_key != ATMOSPHERICS_KEY)))
     tick_pda_needs(game)
     assert pda_messages(game) == []
@@ -672,7 +661,7 @@ def test_scientists_in_the_other_labs_hear_nothing_about_the_air():
 
 def test_station_status_shows_the_air_on_the_page(app):
     game = new_game()
-    view = collect_station_status(game.player_data, game.station_crew)
+    view = collect_station_status(game.player_data)
     with app.test_request_context():
         page = render_template("panels/station_status.html", p=view)
     assert "Air: 21% Oxygen at 101.3 kPa" in page and "Reservoir: 100%" in page
@@ -685,8 +674,7 @@ def test_the_reservoir_and_air_monitor_panels_render(app):
     connect(atmos(game), canister(game, 0), "reservoir")
     assert "Canister 1: " in html(app, game)
 
-    game.ui["panels"] = []
-    game.perform("room.show_air_monitor", {})
+    open_station(game, "atmospherics_station", "show_air_monitor")
     page = html(app, game)
     for text in ("<h2>Air Monitor</h2>", FRESH_AIR, "Carbon Dioxide", "Level 10.", "Vent the Station",
                  f"Dumps {VENT_SHARE:.0%} of the station's air"):

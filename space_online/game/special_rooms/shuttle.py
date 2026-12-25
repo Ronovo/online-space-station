@@ -16,6 +16,7 @@ from space_online.game.helper_methods.jail import (
     in_shuttle_cell,
     is_jailed,
     list_prisoners,
+    scan_room_for_warrants,
     set_warrant,
     shuttle_cell_location,
     warrant_reason_text,
@@ -23,15 +24,26 @@ from space_online.game.helper_methods.jail import (
 from space_online.game.helper_methods.mixing import (
     MixingStation,
     RecipeBook,
+    match_recipe,
     register_mixing_station,
     register_recipe_book,
+    stocked_shelf,
 )
-from space_online.game.helper_methods.npc_movement import crew_aboard, crew_named, hurry_to_shuttle
-from space_online.game.helper_methods.rounds import BED_SECTION, BOARDING_SECTION, CELL_SECTION, shuttle_status
+from space_online.game.helper_methods.npc_movement import crew_named, hurry_to_shuttle, in_departures
+from space_online.game.helper_methods.rounds import (
+    BED_SECTION,
+    BOARDING_SECTION,
+    CELL_SECTION,
+    shuttle_docked,
+    shuttle_status,
+)
 from space_online.game.helper_methods.shuttle_talk import seated_crew, talk_to_crew
 from space_online.game.helper_methods.ui_panels import panel_action, register_panel
+from space_online.game.helper_methods.wording import with_article
 from space_online.game.maps.donut import BRIDGE_KEY, DEPARTURES_KEY
-from space_online.game.objects.drinks import COFFEE_MACHINE_CAPACITY, COFFEE_RECIPES, brew_coffee, coffee_shelf
+from space_online.game.objects.drinks import COFFEE_DRINKS, COFFEE_MACHINE_CAPACITY
+from space_online.game.objects.ingredients import COFFEE_GROUNDS_ID
+from space_online.game.objects.items import add_to_inventory, get_item_definition, item_name
 from space_online.game.special_rooms.quarters import toggle_bed
 from space_online.game.special_rooms.shared import button, no_signal, room_action, text_line
 
@@ -75,10 +87,6 @@ def _everyone(player_data):
     return True
 
 
-def _docked(room):
-    return room.round["shuttle"]["state"] == "docked"
-
-
 def _common_description(room):
     seated = len(seated_crew(room.game))
     if not seated:
@@ -103,7 +111,7 @@ def _command_widgets(room):
         widgets += [button(f"{npc['name']} ({npc['job']})", "room.issue_warrant", crew_name=npc["name"])
                     for npc in suspects] or [text_line("Nobody in the seats to put a warrant on.", style="italic")]
         return widgets + [button("Cancel", "room.choose_suspect")]
-    if _docked(room):
+    if shuttle_docked(room.player_data):
         widgets.append(button("Watch the Passengers", "room.watch_passengers"))
     return widgets + [button("Issue a Warrant", "room.choose_suspect")]
 
@@ -113,15 +121,14 @@ def _medical_widgets(room):
 
 
 def cell_prisoners(game):
-    """The prisoners locked in the shuttle's cell, as (member, is_player) pairs."""
-    return [(member, is_player) for member, is_player in list_prisoners(game.player_data, game.station_crew)
-            if in_shuttle_cell(member)]
+    """The prisoners locked in the shuttle's cell."""
+    return [member for member in list_prisoners(game.player_data) if in_shuttle_cell(member)]
 
 
 def _security_widgets(room):
     widgets = [text_line("The Cell", style="title")]
     held = [text_line(f"{member['name']} ({member['job']}): {warrant_reason_text(member)}")
-            for member, is_player in cell_prisoners(room.game) if not is_player]
+            for member in cell_prisoners(room.game) if member is not room.player_data]
     widgets += held or [text_line("The cell is empty.", style="italic")]
     if not is_jailed(room.player_data):
         widgets.append(button("Scan the Passengers", "room.scan_passengers"))
@@ -161,6 +168,10 @@ CABIN_ACTIONS = frozenset({"go_to"}).union(*(section.actions for section in SECT
 class ShuttleCabin:
     """The Departures room's screen and actions while the player is aboard the shuttle."""
 
+    @property
+    def round(self):
+        return self.player_data["round"]
+
     def section(self):
         return SECTIONS[self.round["section"]]
 
@@ -196,7 +207,7 @@ class ShuttleCabin:
             return [button("Back to the Common Area", "room.go_to", section=COMMON)]
         widgets = [button(f"Go to {section.name}", "room.go_to", section=key)
                    for key, section in SECTIONS.items() if key != COMMON and section.allowed(self.player_data)]
-        if _docked(self):
+        if shuttle_docked(self.player_data):
             widgets.append(button("Step Off the Shuttle", "room.step_off"))
         return widgets
 
@@ -235,6 +246,11 @@ class ShuttleCabin:
         self.game.alert("Crew Shuttle", "You strap into a seat." if strapped else "You unstrap from your seat.")
 
     @room_action
+    def step_off(self):
+        if shuttle_docked(self.player_data) and not self.round["strapped"]:
+            self.round["aboard"] = False
+
+    @room_action
     def talk_to_crew(self):
         talk_to_crew(self.game)
 
@@ -245,7 +261,7 @@ class ShuttleCabin:
     @room_action
     def watch_passengers(self):
         """Look over the crew in the seats for a while. A hidden threat aboard sometimes gives itself away."""
-        if not can_player_arrest(self.player_data) or not _docked(self):
+        if not can_player_arrest(self.player_data) or not shuttle_docked(self.player_data):
             return
         seated = seated_crew(self.game)
         if not seated:
@@ -284,7 +300,7 @@ class ShuttleCabin:
         """Collect the fines of the crew aboard and offer to arrest the wanted into the shuttle's cell."""
         if is_jailed(self.player_data):
             return
-        if not self.game.scan_room_for_warrants(DEPARTURES_KEY, place="shuttle", cell=shuttle_cell_location()):
+        if not scan_room_for_warrants(self.game, DEPARTURES_KEY, place="shuttle", cell=shuttle_cell_location()):
             self.game.alert("Scan the Passengers", "The scan turns up nobody to arrest.")
 
     @room_action
@@ -294,7 +310,7 @@ class ShuttleCabin:
 
 def _whereabouts(npc, docked):
     """Where a crew member is, as the Head Count lists them."""
-    aboard = bool(crew_aboard([npc]))
+    aboard = in_departures(npc)
     if is_jailed(npc):
         return "in the shuttle's cell" if aboard else "in the station's jail"
     if aboard:
@@ -308,17 +324,10 @@ def _whereabouts(npc, docked):
     return NOT_NOTICED
 
 
-def _head_count_open(game):
-    round_ = game.player_data["round"]
-    return round_["aboard"] and round_["section"] == COMMAND
-
-
 @register_panel("shuttle_head_count", "Head Count")
 def head_count_panel(game, state):
     """Every crew member and where they are. While docked, the ones who haven't noticed the call can be paged."""
-    if not _head_count_open(game):
-        return None
-    docked = game.player_data["round"]["shuttle"]["state"] == "docked"
+    docked = shuttle_docked(game.player_data)
     rows = []
     for npc in game.station_crew:
         where = _whereabouts(npc, docked)
@@ -331,13 +340,25 @@ def head_count_panel(game, state):
 def page(game, state, args):
     """Page a crew member who hasn't noticed the call, so they head for the shuttle."""
     npc = crew_named(game.station_crew, args["name"])
-    docked = game.player_data["round"]["shuttle"]["state"] == "docked"
-    if not _head_count_open(game) or npc is None or _whereabouts(npc, docked) != NOT_NOTICED:
+    if npc is None or _whereabouts(npc, shuttle_docked(game.player_data)) != NOT_NOTICED:
         return
     if no_signal(game):
         return
     hurry_to_shuttle(npc)
     game.alert("Head Count", f"You page {npc['name']}. They drop what they are doing and head for Departures.")
+
+
+def brew_coffee(game, ingredients):
+    """Brew what is in the coffee machine. Only grounds and water make a cup, which goes in the inventory."""
+    brewed = match_recipe(COFFEE_DRINKS, ingredients)
+    if brewed:
+        add_to_inventory(game.player_data, get_item_definition(brewed))
+        cup = with_article(item_name(brewed).lower())
+        game.add_note(f"Brewed {cup} in the shuttle's coffee machine.")
+        return {"text": f"The machine gurgles and fills a cup. You take {cup}.", "tone": "ok"}
+    if COFFEE_GROUNDS_ID not in ingredients:
+        return {"text": "The water runs through clear. It needs coffee grounds.", "tone": "warn"}
+    return {"text": "The grounds scorch on the hot plate. It needs water.", "tone": "warn"}
 
 
 COFFEE_MACHINE = register_mixing_station(MixingStation(
@@ -349,7 +370,7 @@ COFFEE_MACHINE = register_mixing_station(MixingStation(
     mix_label="Brew",
     idle_text="Put coffee grounds and water in the machine, then brew.",
     capacity=COFFEE_MACHINE_CAPACITY,
-    shelf=coffee_shelf,
+    shelf=stocked_shelf("coffee_machine", "Supplies"),
     mix=brew_coffee,
     supplies=(),
     book="coffee_recipes",
@@ -358,7 +379,7 @@ COFFEE_MACHINE = register_mixing_station(MixingStation(
 register_recipe_book(RecipeBook(
     panel="coffee_recipes",
     title="Card Taped to the Coffee Machine",
-    recipes=COFFEE_RECIPES,
+    recipes=tuple(COFFEE_DRINKS),
     categories=(("all", "All Recipes"),),
-    sections=lambda category: [("COFFEE", sorted(COFFEE_RECIPES))],
+    sections={"all": [("COFFEE", list(COFFEE_DRINKS))]},
 ))

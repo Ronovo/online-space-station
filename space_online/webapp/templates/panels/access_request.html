@@ -1,17 +1,13 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Access Control", "Exit") }}
 <fieldset class="group">
   <legend>Requestable Jobs</legend>
-  <div class="listbox" data-scroll-key="access-jobs">
+  {% call ui.listbox("access-jobs") %}
     {% for job in p.jobs %}
       {{ ui.row(job, "panel.select", {"job": job}, job == p.selected) }}
     {% endfor %}
-  </div>
+  {% endcall %}
 </fieldset>
-<fieldset class="group">
-  <legend>Result</legend>
-  <p class="result" style="color: {{ p.result.color }}">{{ p.result.text }}</p>
-</fieldset>
+{{ ui.result(p.result.text, p.result.tone) }}
 {{ ui.feedback(p.feedback) }}
 <div class="button-row">
   {{ ui.btn("Submit Request", "panel.submit") }}

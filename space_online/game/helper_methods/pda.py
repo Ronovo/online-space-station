@@ -14,21 +14,29 @@ player's own files.
 
 import re
 
-from space_online.game.helper_methods.antagonists import loose_threats
-from space_online.game.helper_methods.combat import capitalized
+from space_online.game.helper_methods.access_requests import pending_access_request
+from space_online.game.helper_methods.antagonists import revealed_threats
 from space_online.game.helper_methods.engine import DAMAGE_WARNINGS, engine_output
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
-from space_online.game.helper_methods.hazards import HAZARDS, hazard_rooms
+from space_online.game.helper_methods.hazards import hazard_lines
 from space_online.game.helper_methods.health_bands import is_incapacitated
 from space_online.game.helper_methods.jail import has_fine, is_jailed, members_in_room, warrant_reason_text
 from space_online.game.helper_methods.npc_movement import player_holds_post
-from space_online.game.helper_methods.power_constants import BATTERY_CRITICAL, system_name, system_online
+from space_online.game.helper_methods.power_constants import BATTERY_CRITICAL, SYSTEM_NAMES, system_online
 from space_online.game.helper_methods.station_air import RESERVOIR_LOW, contaminated, readings, reservoir_share
-from space_online.game.helper_methods.station_status import collect_station_status
-from space_online.game.helper_methods.ui_panels import current_feedback, panel_action, register_panel, set_feedback
+from space_online.game.helper_methods.station_status import power_status
+from space_online.game.helper_methods.ui_panels import (
+    BACK_TO_PDA,
+    choice_handler,
+    current_feedback,
+    panel_action,
+    register_panel,
+    set_feedback,
+)
 from space_online.game.helper_methods.window_stock import other_side
-from space_online.game.maps.donut import ATMOSPHERICS_KEY, CHEMISTRY_KEY, ROOMS
-from space_online.game.objects.items import PDA_ID, holding
+from space_online.game.helper_methods.wording import capitalized
+from space_online.game.maps.donut import ATMOSPHERICS_KEY, CHEMISTRY_KEY
+from space_online.game.objects.items import PDA_ID, holding, item_name
 from space_online.game.special_rooms.service_window import SIDES
 
 MAX_MESSAGES = 50
@@ -46,7 +54,8 @@ GUIDE_FOLDER = "guide/"
 HOME_FOLDER = "home/"
 MAX_OWN_FILES = 20
 MAX_FILE_CHARS = 4000
-FILE_NAME = re.compile(r"[A-Za-z0-9 _.-]{1,40}")
+MAX_FILE_NAME_CHARS = 40
+FILE_NAME = re.compile(rf"[A-Za-z0-9 _.-]{{1,{MAX_FILE_NAME_CHARS}}}")
 # The wiki pages in every guide folder, after the job's own page and the pages its work leans on.
 STATION_GUIDES = ("PDA", "Getting Started", "The Station", "Duties and Job Events", "Health", "Hazards",
                   "Items and Hands")
@@ -98,7 +107,6 @@ def pda_button(player_data):
     return f"PDA ({unread})" if unread else "PDA"
 
 
-# --- Needs at the player's job -------------------------------------------------
 # Each returns {key: (subject, text)} for what the job is needed for right now.
 
 def _miner_needs(game):
@@ -108,8 +116,9 @@ def _miner_needs(game):
 
 
 def _botanist_needs(game):
-    return {f"produce:{name}": ("Kitchen", f"The kitchen is out of {name.lower()}. Send some from the Botany Lab.")
-            for name, count in game.player_data["stores"]["produce"].items() if count == 0}
+    return {f"produce:{produce}": ("Kitchen", f"The kitchen is out of {item_name(produce).lower()}. Send some from "
+                                              "the Botany Lab.")
+            for produce, count in game.player_data["stores"]["produce"].items() if count == 0}
 
 
 def _air_needs(game):
@@ -142,9 +151,8 @@ def _doctor_needs(game):
 def _engineer_needs(game):
     player_data = game.player_data
     power = player_data["station_power"]
-    needs = {f"fault:{key}": ("Power", f"A fault has shut down the {system_name(key)}.") for key in power["faults"]}
-    needs.update({f"hazard:{key}": ("Hazard", f"{HAZARDS[kind]['name'].capitalize()} in the {ROOMS[key].name}.")
-                  for key, kind in hazard_rooms(player_data)})
+    needs = {f"fault:{key}": ("Power", f"A fault has shut down the {SYSTEM_NAMES[key]}.") for key in power["faults"]}
+    needs.update({f"hazard:{key}": ("Hazard", f"{line}.") for key, line in hazard_lines(player_data)})
     if power["battery_level"] <= BATTERY_CRITICAL:
         needs["battery"] = ("Power", "The station battery is critically low.")
     if not power["solar_charging"]:
@@ -167,14 +175,14 @@ def _security_needs(game):
     needs = {f"warrant:{npc['name']}": ("Warrant", f"{npc['name']} is wanted: {warrant_reason_text(npc)}.")
              for npc in game.station_crew if npc["warrant"] and not is_jailed(npc)}
     needs.update({f"threat:{threat['name']}": ("Alert", f"{capitalized(threat['name'])} is loose on the station.")
-                  for threat in loose_threats(game.player_data) if threat["revealed"]})
+                  for threat in revealed_threats(game.player_data)})
     return needs
 
 
 def _hop_needs(game):
     """A crew member's request to change jobs, waiting at Access Control."""
-    request = game.player_data.get("access_request")
-    if not request or request.get("requester_name") in (None, game.player_data["name"]):
+    request = pending_access_request(game.player_data)
+    if request is None or request["requester_name"] == game.player_data["name"]:
         return {}
     who, job = request["requester_name"], request["requested_job"]
     return {f"access:{who}:{job}": ("Access Request", f"{who} has asked to become {job}. Review it at Access Control "
@@ -186,8 +194,8 @@ def _window_needs(game):
     player_data = game.player_data
     side = next(side for side, details in SIDES.items() if details.job == player_data["job"])
     asking = other_side(side)
-    return {f"window:{ingredient}": ("Service Window", f"The {SIDES[asking].job} asks for {amount} {ingredient} at "
-                                                       "the service window.")
+    return {f"window:{ingredient}": ("Service Window", f"The {SIDES[asking].job} asks for {amount} "
+                                                       f"{item_name(ingredient)} at the service window.")
             for ingredient, amount in player_data["service_window"]["requests"][asking].items()}
 
 
@@ -217,9 +225,7 @@ def tick_pda_needs(game):
     pda["warned"] = sorted(needs)
 
 
-# --- The PDA menu ----------------------------------------------------------------
-
-@register_panel("pda", "PDA")
+@register_panel("pda", "PDA", close_label=None)
 def pda_panel(game, state):
     player_data = game.player_data
     if not holding(player_data, PDA_ID):
@@ -260,7 +266,7 @@ def open_app(game, state, args):
         game.open_panel(app[1], **app[2])
 
 
-@register_panel("pda_messages", "PDA Messages")
+@register_panel("pda_messages", "PDA Messages", close_label=BACK_TO_PDA)
 def pda_messages_panel(game, state):
     messages = list(reversed(game.player_data["pda"]["messages"]))
     return {"messages": [{"time": f"T+{int(message['at'] // 60)}m", "subject": message["subject"],
@@ -268,15 +274,12 @@ def pda_messages_panel(game, state):
                          for index, message in enumerate(messages)]}
 
 
-# --- Job apps --------------------------------------------------------------------
-
-@register_panel("power_readout", "Power Readout")
+@register_panel("power_readout", "Power Readout", close_label=BACK_TO_PDA)
 def power_readout_panel(game, state):
     player_data = game.player_data
-    return {"power": collect_station_status(player_data, game.station_crew)["power"],
+    return {"power": power_status(player_data),
             "engine_output": engine_output(player_data["engine"]),
-            "hazards": [f"{HAZARDS[kind]['name'].capitalize()} in the {ROOMS[key].name}"
-                        for key, kind in hazard_rooms(player_data)]}
+            "hazards": [line for _, line in hazard_lines(player_data)]}
 
 
 def _crew_here(game):
@@ -300,7 +303,7 @@ def _crew_reading(player_data, member):
     ])
 
 
-@register_panel("scan_crew", "Scan Crew")
+@register_panel("scan_crew", "Scan Crew", close_label=BACK_TO_PDA)
 def scan_crew_panel(game, state):
     return {"crew": [{"name": member["name"], "job": member["job"]} for member in _crew_here(game)]}
 
@@ -312,25 +315,26 @@ def scan_member(game, state, args):
         game.alert(f"PDA Scan: {member['name']}", _crew_reading(game.player_data, member))
 
 
-@register_panel("broadcast", "Broadcast")
+@register_panel("broadcast", "Broadcast", close_label=BACK_TO_PDA)
 def broadcast_panel(game, state):
-    return {"presets": BROADCAST_PRESETS, "max": MAX_BROADCAST_CHARS, "feedback": current_feedback(state)}
+    return {"presets": BROADCAST_PRESETS, "max": MAX_BROADCAST_CHARS, "text": state.get("text", ""),
+            "feedback": current_feedback(state)}
 
 
 @panel_action("broadcast", "send")
 def send_broadcast(game, state, args):
     """Announce the Captain's words to the station. Nobody acts on them; they are only heard."""
     text = " ".join(str(args.get("text", "")).split())[:MAX_BROADCAST_CHARS]
+    state["text"] = text
     if not text:
-        set_feedback(state, "Type a message or pick one.", "orange")
+        set_feedback(state, "Type a message or pick one.", "warn")
     elif not system_online(game.player_data, "communication_array"):
-        set_feedback(state, "The Communication Array is down. Nothing goes out.", "red")
+        set_feedback(state, "The Communication Array is down. Nothing goes out.", "bad")
     else:
         game.announce("Captain's Broadcast", text, note=f"Broadcast to the station: {text}")
+        del state["text"]
         set_feedback(state, "Broadcast sent.")
 
-
-# --- Files -----------------------------------------------------------------------
 
 def guide_titles(job):
     """The wiki pages in a job's guide folder: the job's own page, the pages its work leans on, then the basics."""
@@ -365,6 +369,8 @@ def files_panel(game, state):
         "guide": [{"path": _guide_path(title), "name": f"{title}.md"} for title in guide_titles(player_data["job"])],
         "home": [{"path": path, "name": path.removeprefix(HOME_FOLDER)}
                  for path in sorted(files) if path.startswith(HOME_FOLDER)],
+        "name": state.get("name", ""),
+        "max_name": MAX_FILE_NAME_CHARS,
         "feedback": current_feedback(state),
     }
 
@@ -377,10 +383,16 @@ def open_file(game, state, args):
 
 
 @panel_action("files", "delete")
-def delete_file(game, state, args):
+def ask_to_delete_file(game, state, args):
     path = _own_file_path(state, str(args.get("path", "")))
-    if path:
-        game.player_data["files"].pop(path, None)
+    if path in game.player_data["files"]:
+        game.ask("Delete File", f"Delete {path.removeprefix(HOME_FOLDER)}? It cannot be brought back.",
+                 [("Delete It", "delete_file", {"path": path}), ("Keep It", None, None)])
+
+
+@choice_handler("delete_file")
+def delete_file(game, path):
+    game.player_data["files"].pop(path, None)
 
 
 @panel_action("files", "new")
@@ -389,27 +401,34 @@ def new_file(game, state, args):
         return
     files = game.player_data["files"]
     name = str(args.get("name", "")).strip()
+    state["name"] = name[:MAX_FILE_NAME_CHARS]
     path = HOME_FOLDER + name
     if not FILE_NAME.fullmatch(name):
-        set_feedback(state, "A file name is 1 to 40 letters, digits, spaces, dots, hyphens or underscores.", "orange")
+        set_feedback(state, f"A file name is 1 to {MAX_FILE_NAME_CHARS} letters, digits, spaces, dots, hyphens or "
+                            "underscores.", "warn")
     elif path in files:
-        set_feedback(state, f"You already have a file called {name}.", "orange")
+        set_feedback(state, f"You already have a file called {name}.", "warn")
     elif sum(existing.startswith(HOME_FOLDER) for existing in files) >= MAX_OWN_FILES:
-        set_feedback(state, f"Your home folder is full. It holds {MAX_OWN_FILES} files.", "orange")
+        set_feedback(state, f"Your home folder is full. It holds {MAX_OWN_FILES} files.", "warn")
     else:
         files[path] = ""
+        del state["name"]
         game.open_panel("file_edit", path=path)
 
 
-@register_panel("file", "File")
+@register_panel("file", "File", close_action="panel.close_reading")
 def file_panel(game, state):
     file = _file(game.player_data, state["path"])
     if file is None:
         return None
+    editable = _own_file_path(state, state["path"]) is not None
     return {**file, "title": file["name"], "read_only": bool(state.get("read_only")),
-            "editable": _own_file_path(state, state["path"]) is not None,
+            "editable": editable,
+            "is_markdown": file["name"].endswith(".md"),
+            "scroll_key": f"file-text:{state['path']}",
             "links": [f"{title}.md" for title in guide_titles(game.player_data["job"])],
-            "back": bool(state.get("from_link"))}
+            "header_buttons": [*([{"label": "Edit", "action": "panel.edit"}] if editable else []),
+                               *([{"label": "Back", "action": "panel.back"}] if state.get("from_link") else [])]}
 
 
 @panel_action("file")
@@ -443,15 +462,16 @@ def edit(game, state, args):
 
 @panel_action("file")
 def remove(game, state, args):
-    delete_file(game, state, {"path": state["path"]})
+    ask_to_delete_file(game, state, {"path": state["path"]})
 
 
-@register_panel("file_edit", "Edit File")
+@register_panel("file_edit", "Edit File", close_label=None)
 def file_edit_panel(game, state):
     file = _file(game.player_data, state["path"])
     if file is None or file["guide"] is not None:
         return None
-    return {**file, "title": f"Editing {file['name']}", "max": MAX_FILE_CHARS, "feedback": current_feedback(state)}
+    return {**file, "text": state.get("draft", file["text"]), "title": f"Editing {file['name']}",
+            "max": MAX_FILE_CHARS, "feedback": current_feedback(state)}
 
 
 @panel_action("file_edit")
@@ -460,7 +480,8 @@ def save(game, state, args):
         return
     text = str(args.get("text", "")).replace("\r\n", "\n")
     if len(text) > MAX_FILE_CHARS:
-        set_feedback(state, f"A file holds {MAX_FILE_CHARS} characters. This is {len(text)}.", "orange",
+        state["draft"] = text[:MAX_FILE_CHARS]
+        set_feedback(state, f"A file holds {MAX_FILE_CHARS} characters. This is {len(text)}.", "warn",
                      seconds=None)
         return
     game.player_data["files"][state["path"]] = text

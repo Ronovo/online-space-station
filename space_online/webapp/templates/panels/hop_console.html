@@ -1,11 +1,10 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Access Control") }}
 <fieldset class="group">
   <legend>Pending Requests</legend>
   {% if p.request %}
-    <p class="result" style="color: cyan">{{ p.request }}</p>
+    <p class="result tone-info">{{ p.request }}</p>
   {% else %}
-    <p class="result" style="color: gray">No pending requests.</p>
+    <p class="result muted">No pending requests.</p>
   {% endif %}
 </fieldset>
 {{ ui.feedback(p.feedback) }}

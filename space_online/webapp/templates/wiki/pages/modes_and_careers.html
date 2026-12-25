@@ -40,7 +40,7 @@
   <li>{{ c.TOP_JOB }} unlocks after a shift you started as {{ c.HEAD_JOB }}.</li>
 </ul>
 <table class="wiki-table">
-  <thead><tr><th>Job</th><th>Salary every {{ c.PAY_INTERVAL_SECONDS // 60 }} minutes</th></tr></thead>
+  <thead><tr><th>Job</th><th>Salary every {{ c.PAY_INTERVAL_MINUTES }} minutes</th></tr></thead>
   <tbody>
     {% for job, salary in facts.ladder %}
     <tr><td>{{ w.link(job) }}</td><td>{{ salary }}</td></tr>

@@ -1,3 +1,11 @@
 {% macro link(title, text=None) -%}
 <a href="{{ wiki_url(title) }}">{{ text or title }}</a>
 {%- endmacro %}
+
+{% macro amounts(by_name) -%}
+{% for name, amount in by_name.items() %}{{ name }} {{ amount }}{{ ", " if not loop.last }}{% endfor %}
+{%- endmacro %}
+
+{% macro who_works(room) -%}
+{{ facts.workers[room] }} can work it.
+{%- endmacro %}

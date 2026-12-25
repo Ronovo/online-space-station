@@ -13,9 +13,9 @@ KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 PUBLIC_KEY = base64.b64encode(KEY.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).decode()
 
 
-def issue(sub, aud="space-online", expires_in=300):
+def issue(sub, aud="space-online", expires_in=300, name=None):
     now = int(time.time())
-    return jwt.encode({"iss": "portfolio", "aud": aud, "sub": sub, "name": f"player{sub}", "iat": now,
+    return jwt.encode({"iss": "portfolio", "aud": aud, "sub": sub, "name": name or f"player{sub}", "iat": now,
                        "exp": now + expires_in}, KEY, algorithm="RS256")
 
 
@@ -33,7 +33,6 @@ def portfolio_login(client, sub, token=None, next_path=None):
 
 
 def new_account(client, sub):
-    """Log in as portfolio account sub for the first time and make a new account for it."""
     portfolio_login(client, sub)
     return post(client, "/link-account", action="new")
 
@@ -104,6 +103,39 @@ def test_a_taken_name_gets_a_number(portfolio, app):
     assert username(client) == "player22"
 
 
+@pytest.mark.parametrize("name", ["no", "two words", "pilot\n"])
+def test_a_portfolio_name_that_cannot_be_a_username_here_becomes_player(portfolio, client, name):
+    portfolio_login(client, "9", issue("9", name=name))
+    post(client, "/link-account", action="new")
+    assert username(client) == "player"
+
+
+def test_a_choice_left_too_long_has_to_start_again(portfolio, client):
+    portfolio_login(client, "9")
+    with client.session_transaction() as session:
+        session["portfolio_pending"] = {**session["portfolio_pending"], "expires": time.time() - 1}
+    res = post(client, "/link-account", action="new")
+    assert res.status_code == 302 and res.location.endswith("/login")
+    assert b"Log in with your portfolio account again." in client.get("/login").data
+    assert username(client) is None
+
+
+def test_a_portfolio_only_account_cannot_reset_a_password_it_does_not_use(portfolio, client):
+    new_account(client, "6")
+    post(client, "/logout")
+    page = post(client, "/reset-password", username="player6").data
+    assert b"That account logs in with the portfolio and has no security question." in page
+
+
+@pytest.mark.parametrize("next_path", ["//evil.example/x", "/%5Cevil.example"])
+def test_a_next_that_leaves_the_site_is_dropped(portfolio, app, next_path):
+    client = app.test_client()
+    new_account(client, "7")
+    post(client, "/logout")
+    res = portfolio_login(client, "7", next_path=next_path)
+    assert res.status_code == 302 and res.location == "/"
+
+
 def test_cancel_and_no_waiting_login(portfolio, app):
     client = app.test_client()
     res = client.get("/link-account")
@@ -143,8 +175,9 @@ def refused(client, res):
     return client.get("/login").data
 
 
-@pytest.mark.parametrize("token", [issue("1", aud="casino"), issue("1", expires_in=-10)])
-def test_bad_tokens_are_refused(portfolio, client, token):
+@pytest.mark.parametrize("flaw", [{"aud": "casino"}, {"expires_in": -10}])
+def test_bad_tokens_are_refused(portfolio, client, flaw):
+    token = issue("1", **flaw)
     assert b"That portfolio login didn&#39;t check out. Try again." in refused(client, portfolio_login(client, "1", token))
 
 

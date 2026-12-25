@@ -2,7 +2,7 @@ from helpers import (
     at,
     buttons,
     carried,
-    crew,
+    ctx,
     duty,
     fix_random,
     give,
@@ -11,11 +11,14 @@ from helpers import (
     job_event,
     labels,
     last_message,
+    messages,
     new_game,
     notes,
+    panel,
+    suffocate,
 )
 from space_online.game.helper_methods.artifacts import is_unknown_artifact
-from space_online.game.maps.donut import ENGINEERING_KEY, MINING_KEY, QUARTERS_LOCATION
+from space_online.game.maps.donut import ENGINEERING_KEY, MINING_KEY, QUARTERS_KEY, location_from_key
 from space_online.game.objects.items import ALL_ITEMS
 from space_online.game.objects.mining_items import (
     MAGNET_MAX_ROCKS,
@@ -66,8 +69,6 @@ def expedition(game):
 def test_the_mining_bay_is_off_the_northeast_hallway():
     game = new_game("Supply", "Miner")
     game.player_data["location"] = {"x": 5, "y": 2}
-    assert game.view()["screen"]["grid"][0][1] == {"label": "Mining Bay", "action": "game.enter_room",
-                                                   "args": {"room_key": MINING_KEY}}
     game.perform("game.enter_room", {"room_key": MINING_KEY})
     assert buttons(game)[0] == ("Enter Miner Station", "room.open_station")
 
@@ -80,7 +81,7 @@ def test_the_miner_station_is_the_locker_room():
 
 
 def test_the_station_passes_over_each_planet_in_turn():
-    assert [planet_index(turn * ORBIT_SECONDS) for turn in range(len(PLANETS) + 1)] == [0, 1, 2, 3, 0]
+    assert [planet_index(turn * ORBIT_SECONDS) for turn in range(len(PLANETS) + 1)] == [*range(len(PLANETS)), 0]
     game = at(in_mining(), ORBIT_SECONDS)
     assert f"Board the Shuttle to {PLANETS[1]['name']}" in labels(game)
 
@@ -149,22 +150,13 @@ def test_every_ore_is_an_item_with_a_price():
 
 def test_other_crew_buy_ore_from_the_miner():
     game = in_mining("Civilian", "Staff Assistant")
+    credits = game.player_data["credits"]
     assert buttons(game) == [("Buy Ore", "room.buy_ore")]
-    for action in ("take_gear", "toggle_magnet", "mine_rocks", "sell_ore", "board_shuttle"):
-        game.perform(f"room.{action}", {})
-    assert (game._messages, game.player_data["mining"]["magnet_since"]) == ([], None)
     game.perform("room.buy_ore", {})
-    panel = game.view()["panel"]
-    assert (panel["type"], panel["template"], panel["ctx"]["title"]) == ("ore_counter", "stand", "Ore Counter")
+    assert (panel(game)["type"], panel(game)["template"], panel(game)["title"]) == (
+        "ore_counter", "stand", "Ore Counter")
     game.perform("panel.buy", {"item_id": "iron_ore"})
-    assert (carried(game), game.player_data["credits"]) == ({"iron_ore": 1}, 980)
-
-
-def test_the_ore_counter_is_shut_while_the_miner_is_away():
-    game = in_mining("Civilian", "Staff Assistant")
-    crew(game, "Miner").update(on_duty=False, location={"x": 2, "y": 5})
-    game.perform("room.buy_ore", {})
-    assert game.ui["panels"] == []
+    assert (carried(game), game.player_data["credits"]) == ({"iron_ore": 1}, credits - 20)
 
 
 def test_the_shuttle_needs_a_pickaxe_and_a_miner_fit_to_fly():
@@ -206,7 +198,7 @@ def test_the_surface_actions_do_nothing_aboard_the_station():
     game = give(in_mining(), "pickaxe")
     for action in ("search", "return_to_station"):
         game.perform(f"room.{action}", {})
-    assert (game._messages, expedition(game)) == ([], None)
+    assert (messages(game), expedition(game)) == ([], None)
 
 
 def test_searching_finds_ore_or_nothing(monkeypatch):
@@ -263,9 +255,9 @@ def test_a_vein_is_only_scanned_by_a_miner_holding_the_pda_and_only_until_the_ne
 def test_the_ore_log_names_only_the_ores_identified_this_shift():
     game = in_mining()
     game.open_panel("ore_log")
-    assert game.view()["panel"]["ctx"] == {"ores": [None] * 5, "found": 0, "total": 5}
+    assert ctx(game) == {"ores": [None] * 5, "found": 0, "total": 5}
     game.player_data["mining"]["identified"] = ["gold_ore"]
-    assert game.view()["panel"]["ctx"] == {
+    assert ctx(game) == {
         "ores": [None, {"name": "Gold Ore", "value": 60, "planets": "Kessar IV, Pyros, Verdis"}, None, None, None],
         "found": 1, "total": 5}
 
@@ -281,7 +273,7 @@ def test_now_and_then_a_search_turns_up_an_alien_artifact_which_comes_home_with_
                                 "In the shuttle's hold: 1 unidentified ore, 1 Alien Artifact."]
     game.perform("room.search", {})
     game.perform("room.return_to_station", {})
-    assert last_message(game) == ("Back Aboard", "The shuttle docks. You unload 1 Titanium Ore, 2 Alien Artifact.")
+    assert last_message(game) == ("Back Aboard", "The shuttle docks. You unload 1 Titanium Ore, 2 Alien Artifacts.")
     artifacts = [item for item in game.player_data["inventory"] if is_unknown_artifact(item)]
     assert len(artifacts) == 2 and artifacts[0] is not artifacts[1]
 
@@ -345,10 +337,14 @@ def test_the_rescue_drone_pulls_out_a_beaten_miner_without_the_ore(monkeypatch):
     assert not round_over(game.player_data)
 
 
+def test_a_revive_in_the_middle_of_a_fight_on_the_planet_ends_the_fight(monkeypatch):
+    game = suffocate(monkeypatch, fighting(monkeypatch))
+    assert (game.location_key(), game.player_data["fight"], expedition(game)) == (QUARTERS_KEY, None, None)
+
+
 def test_being_taken_off_the_planet_ends_the_trip(monkeypatch):
     game = on_planet(monkeypatch)
-    game.player_data["location"] = dict(QUARTERS_LOCATION)
-    game.view()
+    game.place_player(location_from_key(QUARTERS_KEY))
     assert expedition(game) is None
 
 

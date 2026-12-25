@@ -1,5 +1,4 @@
 {% import "game/_ui.html" as ui %}
-<h2>PDA</h2>
 <p class="center">{{ p.name }}, {{ p.job }}</p>
 <div class="stack">
   {{ ui.btn("Messages (" ~ p.unread ~ " new)" if p.unread else "Messages", "panel.messages", cls="btn-wide") }}

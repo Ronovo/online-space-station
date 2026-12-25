@@ -1,10 +1,9 @@
 {% import "game/_ui.html" as ui %}
-<h2>Select a tool to put back:</h2>
-<div class="listbox short" data-scroll-key="put-back-tools">
+{% call ui.listbox("put-back-tools", size="short") %}
   {% for tool in p.tools %}
     {{ ui.row(tool.label, "panel.select", {"index": tool.index}, tool.index == p.selected) }}
   {% endfor %}
-</div>
+{% endcall %}
 <div class="button-row">
   {{ ui.btn("Put Back", "panel.confirm") }}
   {{ ui.close_btn("Cancel") }}

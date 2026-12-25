@@ -1,21 +1,17 @@
-{% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Trade History") }}
 <div class="text-block" data-scroll-key="trades">
-  {% if p.entries is none %}
-    <p>No trade history available.</p>
-  {% else %}
-    <p class="text-header">TRADE HISTORY</p>
-    {% for entry in p.entries %}
-      <p class="text-cycle">Cycle {{ entry.get("cycle", 0) }}:</p>
-      {% set trades = entry.get("trades", {}) %}
-      {% for side, side_label, color in (("bought", "BOUGHT", "green"), ("sold", "SOLD", "red")) %}
-        {% if trades.get(side) %}
-        <p class="indent" style="color: {{ color }}">{{ side_label }}:</p>
-        {% for company, data in trades[side].items() %}
-        <p class="indent-2">{{ company }}: {{ data.get("amount", 0) }} shares @ {{ "%.2f"|format(data.get("price", 0)) }} cr each = {{ "%.2f"|format(data.get("total", 0)) }} cr</p>
-        {% endfor %}
-        {% endif %}
+  <p class="text-header">TRADE HISTORY</p>
+  {% for entry in p.entries %}
+    <p class="text-cycle">Cycle {{ entry.cycle }}:</p>
+    {% for side, side_label, tone in (("bought", "BOUGHT", "ok"), ("sold", "SOLD", "bad")) %}
+      {% if entry.trades[side] %}
+      <p class="indent tone-{{ tone }}">{{ side_label }}:</p>
+      {% for company, data in entry.trades[side].items() %}
+      <p class="indent-2">{{ company }}: {{ data.amount }} shares @ {{ "%.2f"|format(data.price) }} cr each = {{
+        "%.2f"|format(data.total) }} cr</p>
       {% endfor %}
+      {% endif %}
     {% endfor %}
-  {% endif %}
+  {% else %}
+    <p>No trade history available.</p>
+  {% endfor %}
 </div>

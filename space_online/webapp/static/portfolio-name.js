@@ -1,4 +1,3 @@
-// Names the portfolio account this browser is logged in to on the login button, when the portfolio says who that is.
 (() => {
   const button = document.getElementById("portfolio-button");
   fetch(`${button.dataset.portfolioUrl}/sso/me`, { credentials: "include", signal: AbortSignal.timeout(5000) })

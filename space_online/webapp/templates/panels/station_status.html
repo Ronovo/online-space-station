@@ -1,13 +1,14 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("STATION STATUS") }}
-<p class="status-summary" style="color: {{ p.overall_color }}">T+{{ p.elapsed_display }} · Cycle {{ p.cycle_number }} · Overall: {{ p.overall }}</p>
+<p class="status-summary tone-{{ p.overall_tone }}">
+  T+{{ p.elapsed_display }} · Cycle {{ p.cycle_number }} · Overall: {{ p.overall }}
+</p>
 
 <section class="eng-section">
   <h3>ALERTS</h3>
   {% for alert in p.alerts %}
-    <p style="color: {{ '#FF0000' if alert.severity == 'critical' else '#FFFF00' }}"><b>! {{ alert.text }}</b></p>
+    <p class="tone-{{ alert.tone }}"><b>! {{ alert.text }}</b></p>
   {% else %}
-    <p style="color: #00FF00">No critical alerts.</p>
+    <p class="tone-ok">No critical alerts.</p>
   {% endfor %}
 </section>
 
@@ -20,26 +21,29 @@
 {% set crew = p.crew %}
 <section class="eng-section">
   <h3>CREW</h3>
-  <p>Complement: {{ crew.complement }} &nbsp; On duty: {{ crew.on_duty }} &nbsp; Away: {{ crew.away }}</p>
+  <p class="readouts">
+    <span>Complement: {{ crew.complement }}</span>
+    <span>On duty: {{ crew.on_duty }}</span>
+    <span>Away: {{ crew.away }}</span>
+  </p>
   <p>Health: {{ crew.healthy }} Healthy · {{ crew.minor }} Minor injuries · {{ crew.injured }} Injured · {{ crew.critical }} Critical</p>
-  <p style="color: {{ '#FF0000' if crew.oxygen_stress else 'white' }}">Oxygen stress: {{ crew.oxygen_stress }} crew</p>
+  <p{% if crew.oxygen_stress %} class="tone-bad"{% endif %}>Oxygen stress: {{ crew.oxygen_stress }} crew</p>
 </section>
 
 {% set sec = p.security %}
 <section class="eng-section">
   <h3>SECURITY</h3>
-  <p>Security systems: <b style="color: {{ '#00FF00' if sec.security_systems_online else '#FF0000' }}">{{ "Online" if sec.security_systems_online else "Offline" }}</b></p>
-  <p>Wanted: {{ sec.wanted_count }} &nbsp; Jailed: {{ sec.jailed_count }} &nbsp; Open fines: {{ sec.fines_count }}</p>
+  <p>Security systems: <b class="{{ ui.on_off(sec.security_systems_online) }}">
+    {{- "Online" if sec.security_systems_online else "Offline" }}</b></p>
+  <p class="readouts">
+    <span>Wanted: {{ sec.wanted_count }}</span>
+    <span>Jailed: {{ sec.jailed_count }}</span>
+    <span>Open fines: {{ sec.fines_count }}</span>
+  </p>
   {% for detail in sec.details %}
-    {% if detail.kind == "wanted" %}
-      <p style="color: #FF6666">· {{ detail.name }} - {{ detail.reason }} (wanted)</p>
-    {% elif detail.kind == "jailed" %}
-      <p style="color: #FFAA00">· {{ detail.name }} - {{ detail.reason }} (jailed)</p>
-    {% else %}
-      <p style="color: #FFFF00">· {{ detail.name }} - {{ detail.reason }}</p>
-    {% endif %}
+    <p class="tone-{{ detail.tone }}">· {{ detail.text }}</p>
   {% else %}
-    <p style="color: #00FF00">No security incidents.</p>
+    <p class="tone-ok">No security incidents.</p>
   {% endfor %}
 </section>
 
@@ -49,9 +53,9 @@
   <p>Station stores: {{ fac.stores.ore }} ore, {{ fac.stores.remedies }} remedies,
     {% for name, count in fac.stores.produce.items() %}{{ count }} {{ name }}{{ ", " if not loop.last }}{% endfor %}</p>
   {% if fac.locked_rooms %}
-    <p style="color: #FFFF00">Locked rooms: {{ fac.locked_rooms|join(", ") }}</p>
+    <p class="tone-caution">Locked rooms: {{ fac.locked_rooms|join(", ") }}</p>
   {% else %}
-    <p style="color: #00FF00">Locked rooms: None</p>
+    <p class="tone-ok">Locked rooms: None</p>
   {% endif %}
   <p>Botany: {{ fac.botany_occupied }}/{{ fac.botany_total }} planters occupied ({{ fac.botany_mature }} mature, {{ fac.botany_thirsty }} need water, {{ fac.botany_dead }} dead)</p>
 </section>

@@ -1,7 +1,4 @@
-import time
-from types import SimpleNamespace
-
-from helpers import html, new_game
+from helpers import ctx, fix_random, html, messages, new_game, tick_after
 from space_online.game.helper_methods import needs
 from space_online.game.helper_methods.needs import (
     NEED_PER_MINUTE,
@@ -13,7 +10,7 @@ from space_online.game.helper_methods.needs import (
     tick_needs,
 )
 from space_online.game.maps.donut import KITCHEN_KEY, location_from_key
-from space_online.game.special_rooms.kitchen import BASIC_FEEDS, DISH_FEEDS
+from space_online.game.objects.dishes import BASIC_FEEDS, DISH_FEEDS
 
 
 def test_a_shift_starts_fed_and_watered():
@@ -24,7 +21,7 @@ def test_hunger_and_thirst_climb_with_the_clock_and_say_so_as_they_get_serious()
     game = new_game()
     tick_needs(game, 60)
     assert game.player_data["needs"] == {"hunger": NEED_PER_MINUTE["hunger"], "thirst": NEED_PER_MINUTE["thirst"]}
-    assert game._messages == []
+    assert messages(game) == []
     game.player_data["needs"] = {"hunger": NEED_WARNING - 1, "thirst": 99}
     tick_needs(game, 60)
     assert game._messages == [
@@ -33,11 +30,11 @@ def test_hunger_and_thirst_climb_with_the_clock_and_say_so_as_they_get_serious()
     ]
     assert game.player_data["needs"]["thirst"] == 100
     tick_needs(game, 60)
-    assert len(game._messages) == 2
+    assert len(messages(game)) == 2
 
 
 def test_a_need_left_at_its_worst_wears_the_limbs_down_until_it_is_met(monkeypatch):
-    monkeypatch.setattr(needs, "random", SimpleNamespace(choice=lambda limbs: limbs[0]))
+    fix_random(monkeypatch, needs)
     game = new_game()
     game.player_data["needs"]["hunger"] = 100
     tick_needs(game, STARVING_HURT_SECONDS - 1)
@@ -52,17 +49,16 @@ def test_a_need_left_at_its_worst_wears_the_limbs_down_until_it_is_met(monkeypat
 
 def test_the_master_clock_runs_the_needs():
     game = new_game()
-    game.player_data["game_clock"]["last_real_time"] = time.time() - 60
-    game.tick()
+    tick_after(game, 60)
     assert round(game.player_data["needs"]["thirst"]) == NEED_PER_MINUTE["thirst"]
 
 
 def test_a_cooked_dish_feeds_more_than_a_basic():
     game = new_game()
-    game.player_data.update(location=location_from_key(KITCHEN_KEY), kitchen_stock={"Omelette": 1})
+    game.player_data.update(location=location_from_key(KITCHEN_KEY), kitchen_stock={"dish_omelette": 1})
     game.perform("room.show_menu", {})
-    for name in ("Omelette", "Bread Roll"):
-        game.perform("panel.select", {"name": name})
+    for dish in ("dish_omelette", "dish_bread_roll"):
+        game.perform("panel.select", {"id": dish})
         game.perform("panel.order", {})
     feeds = {item["name"]: item["attributes"]["feeds"] for item in game.player_data["inventory"]}
     assert feeds == {"Omelette": DISH_FEEDS, "Bread Roll": BASIC_FEEDS}
@@ -72,8 +68,8 @@ def test_the_character_sheet_shows_hunger_and_thirst(app):
     game = new_game()
     game.player_data["needs"] = {"hunger": 72.4, "thirst": 5}
     game.perform("game.character_sheet", {})
-    assert game.view()["panel"]["ctx"]["needs"] == [{"name": "Hunger", "value": 72.4, "color": "red"},
-                                                    {"name": "Thirst", "value": 5, "color": "green"}]
+    assert ctx(game)["needs"] == [{"name": "Hunger", "value": 72.4, "tone": "bad"},
+                                  {"name": "Thirst", "value": 5, "tone": "ok"}]
     page = html(app, game)
     assert "Hunger: 72%" in page and "Thirst: 5%" in page
 

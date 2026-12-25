@@ -12,14 +12,5 @@
       {% endfor %}
     {% endfor %}
   </div>
-  <div class="stack system-menu">
-    <div class="button-row">
-      {{ ui.btn("Character Sheet", "game.character_sheet", cls="btn-wide") }}
-      {{ ui.btn(view.duties, "game.duties", cls="btn-wide") }}
-    </div>
-    <div class="button-row">
-      {{ ui.btn("Hands", "game.hands", cls="btn-wide") }}
-      {% if view.pda %}{{ ui.btn(view.pda, "game.pda", cls="btn-wide") }}{% endif %}
-    </div>
-  </div>
+  {{ ui.system_menu(view) }}
 </div>

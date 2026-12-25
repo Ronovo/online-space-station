@@ -12,20 +12,27 @@ Single rounds use the shift on its own and leave the career alone.
 
 import copy
 
-from space_online.game.character_methods.character_creation import JOBS, STARTING_FILES, clean_name, new_shift
+from space_online.game.character_methods.character_creation import (
+    HEAD_JOB,
+    JOBS,
+    STARTING_FILES,
+    TOP_JOB,
+    clean_name,
+    new_shift,
+)
 from space_online.game.helper_methods.antagonists import threat_report
+from space_online.game.helper_methods.credits import pay_credits, round_credits, take_credits
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
 from space_online.game.helper_methods.rounds import CAREER, round_over
-from space_online.game.helper_methods.stock_market import round_credits
 
 START_JOB = "Staff Assistant"
-HEAD_JOB = "Head of Personnel"
-TOP_JOB = "Captain"
 # The jobs a career unlocks one at a time, in pay order.
 REGULAR_JOBS = tuple(sorted((job for job in JOBS if job not in (START_JOB, HEAD_JOB, TOP_JOB)),
                             key=lambda job: JOBS[job]["credits"]))
+LADDER = (START_JOB, *REGULAR_JOBS, HEAD_JOB, TOP_JOB)
 
 PAY_INTERVAL_SECONDS = 10 * 60
+PAY_INTERVAL_MINUTES = PAY_INTERVAL_SECONDS // 60
 # A job's salary per PAY_INTERVAL_SECONDS is its starting credits divided by this.
 SALARY_DIVISOR = 10
 REVIVE_BASE_COST = 5000
@@ -40,6 +47,10 @@ def job_salary(job):
     return JOBS[job]["credits"] // SALARY_DIVISOR
 
 
+def salary_label(job):
+    return f"{job_salary(job)} cr / {PAY_INTERVAL_MINUTES} min"
+
+
 def new_career(name):
     """A career at the bottom of the ladder. Raises ValueError with a player-facing message for a bad name."""
     return {"name": clean_name(name), "credits": JOBS[START_JOB]["credits"], "rounds": 0, "revives": 0,
@@ -48,6 +59,11 @@ def new_career(name):
 
 def locked_regular_jobs(career):
     return [job for job in REGULAR_JOBS if job not in career["unlocked"]]
+
+
+def jobs_to_pick_from(career):
+    """The jobs a career may unlock one of right now: none unless it is owed a pick, or there is no career."""
+    return locked_regular_jobs(career) if career and career["pick_owed"] else []
 
 
 def unlocked_jobs(career):
@@ -99,7 +115,7 @@ def pay_salary(game):
     pay = due * job_salary(player_data["job"])
     round_["paid_through"] += due * PAY_INTERVAL_SECONDS
     round_["salary_paid"] += pay
-    player_data["credits"] += pay
+    pay_credits(player_data, pay)
     game.alert("Payday", f"Your {player_data['job']} salary has been paid: {pay} credits.",
                note=f"Paid {pay} credits in salary.")
 
@@ -107,9 +123,10 @@ def pay_salary(game):
 def _cash_out(shift):
     """Sell every share held at the current price. Returns the credits raised."""
     prices = {company["name"]: company["current_value"] for company in shift["stock_market"]["companies"]}
-    raised = sum(shares * prices.get(name, 0) for name, shares in shift["stock_holdings"].items())
+    raised = round_credits(sum(shares * prices.get(name, 0) for name, shares in shift["stock_holdings"].items()))
     shift["stock_holdings"] = {}
-    return round_credits(raised)
+    pay_credits(shift, raised)
+    return raised
 
 
 def _settle_career(career, shift, summary):
@@ -124,10 +141,9 @@ def _settle_career(career, shift, summary):
     career["files"] = shift["files"]
     if not summary["survived"]:
         cost = revive_cost(career)
-        if career["credits"] < cost:
+        if not take_credits(career, cost):
             summary["career_over"] = True
             return None
-        career["credits"] = round_credits(career["credits"] - cost)
         career["revives"] += 1
         summary["revive_cost"] = cost
         summary["credits"] = career["credits"]
@@ -165,7 +181,7 @@ def finish_round(save):
         "duties_done": round_["duties_done"],
         "duties_missed": round_["duties_missed"],
         "shares": shares,
-        "credits": round_credits(shift["credits"] + shares),
+        "credits": shift["credits"],
         "revive_cost": None,
         "career_over": False,
         "unlocked": [],

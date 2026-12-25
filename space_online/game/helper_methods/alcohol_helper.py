@@ -1,5 +1,7 @@
 """Alcohol intoxication helpers: decay, stumble/fall chances, sober-up cost."""
 
+from space_online.game.helper_methods.game_clock import carry
+
 ALCOHOL_DECAY_SECONDS = 120
 ALCOHOL_DECAY_AMOUNT = 5
 DOCTOR_SOBER_FLOOR = 25
@@ -12,17 +14,14 @@ def apply_alcohol_tick(player_data, delta_seconds):
     so partial intervals carry across ticks.
     """
     alcohol = player_data["alcohol_percent"]
-    if alcohol <= 0 or delta_seconds <= 0:
+    if alcohol <= 0:
         return
 
     timers = player_data["damage_timers"]
-    acc = timers.get("alcohol_decay_acc", 0.0) + float(delta_seconds)
-    while acc >= ALCOHOL_DECAY_SECONDS and alcohol > 0:
-        acc -= ALCOHOL_DECAY_SECONDS
-        alcohol = max(0, alcohol - ALCOHOL_DECAY_AMOUNT)
-
-    player_data["alcohol_percent"] = alcohol
-    timers["alcohol_decay_acc"] = acc if alcohol > 0 else 0.0
+    steps = carry(timers, "alcohol_decay_acc", delta_seconds, ALCOHOL_DECAY_SECONDS)
+    player_data["alcohol_percent"] = max(0, alcohol - ALCOHOL_DECAY_AMOUNT * steps)
+    if player_data["alcohol_percent"] == 0:
+        timers["alcohol_decay_acc"] = 0.0
 
 
 def stumble_chance(alcohol):
@@ -63,7 +62,6 @@ def fall_chance(alcohol):
 
 
 def sober_up_cost(alcohol):
-    """Credits to sober up: int(alcohol) when at/above DOCTOR_SOBER_FLOOR, else 0."""
     if alcohol < DOCTOR_SOBER_FLOOR:
         return 0
     return int(alcohol)

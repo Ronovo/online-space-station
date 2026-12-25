@@ -6,6 +6,7 @@ brings hunger down and a drink brings thirst down. A need at 100 wears the playe
 
 import random
 
+from space_online.game.helper_methods.game_clock import carry
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb
 
 NEED_PER_MINUTE = {"hunger": 4, "thirst": 5}
@@ -51,7 +52,5 @@ def tick_needs(game, delta_seconds):
     if max(needs.values()) < 100:
         timers["needs_acc"] = 0.0
         return
-    timers["needs_acc"] = timers.get("needs_acc", 0.0) + delta_seconds
-    while timers["needs_acc"] >= STARVING_HURT_SECONDS:
-        timers["needs_acc"] -= STARVING_HURT_SECONDS
+    for _ in range(carry(timers, "needs_acc", delta_seconds, STARVING_HURT_SECONDS)):
         change_limb(player_data, random.choice(LIMBS), -STARVING_DAMAGE)

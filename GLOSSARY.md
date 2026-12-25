@@ -10,7 +10,7 @@ A text-based game set on a space station, played in the browser in rounds. These
 A job's place of work in a room. A job can have posts in several rooms.
 
 **Post holder**:
-The crew member, NPC or player, assigned to a **post** for the shift, wherever they are right now.
+The crew member, NPC or player, currently assigned to a **post**, wherever they are right now.
 
 **Cover**:
 The Captain, or failing that the Head of Personnel, doing a **post**'s work while its **post holder** cannot.

@@ -37,7 +37,6 @@ from space_online.game.maps import donut
 CAREER = "career"
 PEACEFUL = "peaceful"
 ANTAGONIST = "antagonist"
-MODES = (CAREER, PEACEFUL, ANTAGONIST)
 MODE_DESCRIPTIONS = {
     PEACEFUL: "No antagonists, and nothing can kill you: run out of health and you wake up in your Quarters. "
               "Accidents and low oxygen still hurt, and the shuttle still leaves without you. A place to practise.",
@@ -53,7 +52,6 @@ SHUTTLE_RECALLS_PER_SHIFT = 1
 # The Captain ends an uneventful shift at a time picked from this range. Central Command steps in at its end.
 SHIFT_END_RANGE_SECONDS = (22 * 60, 37 * 60)
 ALL_CLEAR_DELAY_SECONDS = 3 * 60
-# The player's job brings them something to do this often.
 JOB_EVENT_INTERVAL_RANGE = (2 * 60, 4 * 60)
 
 LAUNCH_WARNING_SECONDS = 15
@@ -100,6 +98,10 @@ def round_over(player_data):
     return player_data["round"]["outcome"] is not None
 
 
+def shuttle_docked(player_data):
+    return player_data["round"]["shuttle"]["state"] == "docked"
+
+
 def end_round(game, survived, cause):
     game.player_data["round"]["outcome"] = {
         "survived": survived,
@@ -137,13 +139,8 @@ def captain_caller(name):
     return f"{name} (Captain)"
 
 
-def _working_captain(game):
-    """The NPC Captain if they can work, else None."""
-    return able_holder(game.station_crew, "Captain")
-
-
 def _npc_caller(game):
-    captain = _working_captain(game)
+    captain = able_holder(game.station_crew, "Captain")
     return "Central Command" if captain is None else captain_caller(captain["name"])
 
 
@@ -178,7 +175,7 @@ def _central_command_calls(game, reason):
 def call_for_red_alert(game):
     """The station is at Red alert, so the NPC Captain calls the shuttle if they can work. A player Captain
     decides for themself."""
-    if game.player_data["job"] != "Captain" and _working_captain(game) is not None:
+    if game.player_data["job"] != "Captain" and able_holder(game.station_crew, "Captain") is not None:
         call_shuttle(game, "the station is at Red alert", urgent=True)
 
 
@@ -230,7 +227,7 @@ def _due_reason(game, elapsed):
     if game.player_data["job"] == "Captain":
         return "the shift has run long" if elapsed >= SHIFT_END_RANGE_SECONDS[1] else None
     resolved = round_["resolved_at"]
-    if (resolved is not None and _working_captain(game) is not None
+    if (resolved is not None and able_holder(game.station_crew, "Captain") is not None
             and elapsed >= max(resolved + ALL_CLEAR_DELAY_SECONDS, SHIFT_END_RANGE_SECONDS[0])):
         return "the threat to the station has been dealt with"
     if elapsed >= round_["call_at"]:
@@ -267,7 +264,7 @@ def _depart(game, elapsed):
     round_ = game.player_data["round"]
     player = game.player_data
     if is_jailed(player):
-        player["location"] = donut.location_from_key(donut.DEPARTURES_KEY)
+        game.place_player(donut.location_from_key(donut.DEPARTURES_KEY))
         round_.update(aboard=True, section=CELL_SECTION, strapped=False)
         game.alert("Crew Shuttle", "Security marches you aboard the shuttle in cuffs and locks you in its cell.")
     if not round_["aboard"]:

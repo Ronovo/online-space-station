@@ -1,22 +1,56 @@
-"""Botany seed/liquid/tool item definitions and growth-class timers."""
+from space_online.game.objects.item_table import by_id, item
 
-BOTANY_SEED_IDS = (
-    "tomato_seeds",
-    "potato_seeds",
-    "wheat_seeds",
-    "carrot_seeds",
-    "apple_seeds",
-    "aloe_seeds",
-)
+# One row per plant, keyed by the id of what it grows. The tables here, in food.py and in chemicals.py are built from
+# it. A plant with "heals" is harvested as a remedy, the rest as food.
+PLANTS = {
+    "tomato": {
+        "name": "Tomato", "description": "A juicy red tomato fresh from the hydroponics bay.",
+        "growth_class": "fruiting", "seed_description": "Grows into juicy red tomatoes.",
+        "seed_price": 15, "seed_stock": 10, "stand_price": 20,
+        "mutant": "blood_tomato", "processes_into": "drink_tomato_juice", "kitchen": True,
+    },
+    "potato": {
+        "name": "Potato", "description": "A starchy potato grown on the station.",
+        "growth_class": "crop", "seed_description": "Produces starchy potatoes.",
+        "seed_price": 10, "seed_stock": 10, "stand_price": 15,
+        "mutant": "glow_potato", "processes_into": "starch", "kitchen": True,
+    },
+    "wheat": {
+        "name": "Wheat", "description": "A bundle of tall wheat stalks.",
+        "growth_class": "crop", "seed_description": "Grows into tall wheat stalks.",
+        "seed_price": 10, "seed_stock": 10, "stand_price": 15,
+        "mutant": "steelwheat", "processes_into": "starch", "kitchen": False,
+    },
+    "carrot": {
+        "name": "Carrot", "description": "An orange root vegetable from the botany lab.",
+        "growth_class": "crop", "seed_description": "Produces orange root vegetables.",
+        "seed_price": 10, "seed_stock": 10, "stand_price": 15,
+        "mutant": "night_carrot", "processes_into": "drink_carrot_juice", "kitchen": True,
+    },
+    "apple": {
+        "name": "Apple", "description": "A crisp apple from a small hydroponic tree.",
+        "growth_class": "tree", "seed_description": "Grows into small apple trees.",
+        "seed_price": 25, "seed_stock": 5, "stand_price": 30,
+        "mutant": "golden_apple", "processes_into": "drink_apple_juice", "kitchen": True,
+    },
+    "aloe": {
+        "name": "Aloe", "description": "A fleshy aloe leaf from the botany lab. Its gel soothes burns.",
+        "growth_class": "crop", "seed_description": "Grows into aloe plants whose gel soothes burns.",
+        "seed_price": 20, "seed_stock": 5, "stand_price": 40,
+        "mutant": "royal_aloe", "processes_into": "aloe_extract", "kitchen": False, "heals": {"burn": 10},
+    },
+}
+
+
+def seed_id(produce):
+    return f"{produce}_seeds"
+
+
+BOTANY_SEED_IDS = tuple(seed_id(produce) for produce in PLANTS)
 
 # item_id -> (price in credits, most the vending machine holds)
 BOTANY_VEND_CATALOG = {
-    "tomato_seeds": (15, 10),
-    "potato_seeds": (10, 10),
-    "wheat_seeds": (10, 10),
-    "carrot_seeds": (10, 10),
-    "apple_seeds": (25, 5),
-    "aloe_seeds": (20, 5),
+    **{seed_id(produce): (plant["seed_price"], plant["seed_stock"]) for produce, plant in PLANTS.items()},
     "watering_can": (40, 3),
     "miracle_grow": (50, 5),
     "plentiful_harvest": (75, 5),
@@ -28,15 +62,8 @@ BOTANY_VEND_CATALOG = {
 # The vending machine gets back one of each item this often, up to its maximum.
 VEND_RESTOCK_SECONDS = 5 * 60
 
-# produce item_id -> price at the Botanist NPC's produce stand
-BOTANIST_STAND_PRICES = {
-    "potato": 15,
-    "wheat": 15,
-    "carrot": 15,
-    "tomato": 20,
-    "apple": 30,
-    "aloe": 40,
-}
+BOTANIST_STAND_PRICES = {produce: PLANTS[produce]["stand_price"]
+                         for produce in sorted(PLANTS, key=lambda produce: PLANTS[produce]["stand_price"])}
 
 GROWTH_STAGES = 5  # 1..5, mature at 5
 
@@ -54,9 +81,6 @@ GROWTH_STAGE_LABELS = {
     5: "Mature",
 }
 
-# Floor so Miracle Grow's speed bonus can never shrink a stage to ~0 seconds.
-MIN_STAGE_SECONDS = 30
-
 # Miracle Grow shortens each stage's duration by this fraction. Non-stacking:
 # applying it again just keeps the bonus at this value.
 MIRACLE_GROW_SPEED_BONUS = 0.1
@@ -64,157 +88,32 @@ MIRACLE_GROW_SPEED_BONUS = 0.1
 # A plant given "The Ooze" Mutagen has this chance of a mutant harvest (see food.MUTANT_OF).
 MUTATION_CHANCE = 0.35
 
-# Plentiful Harvest multiplies produce quantity on the next harvest.
 PLENTIFUL_HARVEST_YIELD_MULTIPLIER = 3
 
-BOTANY_ITEMS = {
-    "tomato_seeds": {
-        "id": "tomato_seeds",
-        "name": "Tomato Seeds",
-        "plural": True,
-        "description": "Grows into juicy red tomatoes.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "tomato",
-            "plant_name": "Tomato",
-            "growth_class": "fruiting",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "potato_seeds": {
-        "id": "potato_seeds",
-        "name": "Potato Seeds",
-        "plural": True,
-        "description": "Produces starchy potatoes.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "potato",
-            "plant_name": "Potato",
-            "growth_class": "crop",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "wheat_seeds": {
-        "id": "wheat_seeds",
-        "name": "Wheat Seeds",
-        "plural": True,
-        "description": "Grows into tall wheat stalks.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "wheat",
-            "plant_name": "Wheat",
-            "growth_class": "crop",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "carrot_seeds": {
-        "id": "carrot_seeds",
-        "name": "Carrot Seeds",
-        "plural": True,
-        "description": "Produces orange root vegetables.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "carrot",
-            "plant_name": "Carrot",
-            "growth_class": "crop",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "apple_seeds": {
-        "id": "apple_seeds",
-        "name": "Apple Seeds",
-        "plural": True,
-        "description": "Grows into small apple trees.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "apple",
-            "plant_name": "Apple",
-            "growth_class": "tree",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "aloe_seeds": {
-        "id": "aloe_seeds",
-        "name": "Aloe Seeds",
-        "plural": True,
-        "description": "Grows into aloe plants whose gel soothes burns.",
-        "category": "Botany",
-        "attributes": {
-            "produces": "aloe",
-            "plant_name": "Aloe",
-            "growth_class": "crop",
-            "vend_kinds": ["seed"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "watering_can": {
-        "id": "watering_can",
-        "name": "Watering Can",
-        "description": "A sturdy can for watering hydroponic planters.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["liquid", "tool"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "miracle_grow": {
-        "id": "miracle_grow",
-        "name": "Miracle Grow",
-        "description": "A potent liquid fertilizer for healthier plants.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["liquid"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "plentiful_harvest": {
-        "id": "plentiful_harvest",
-        "name": "Plentiful Harvest",
-        "description": "A growth serum that promises larger yields.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["liquid"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "the_ooze_mutagen": {
-        "id": "the_ooze_mutagen",
-        "name": '"The Ooze" Mutagen',
-        "description": "An unstable green mutagen. Handle with care.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["liquid"],
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "trowel": {
-        "id": "trowel",
-        "name": "Trowel",
-        "description": "A small hand tool for digging and transplanting.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["tool"],
-            "attack": 6,
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-    "chainsaw": {
-        "id": "chainsaw",
-        "name": "Chainsaw",
-        "description": "A powered saw for clearing stubborn plant growth.",
-        "category": "Botany",
-        "attributes": {
-            "vend_kinds": ["tool"],
-            "attack": 25,
-        },
-        "actions": ["examine", "equip", "drop"],
-    },
-}
+
+def _botany(item_id, name, description, **attributes):
+    return item(item_id, name, description, "Botany", ["equip", "drop"], **attributes)
+
+
+def _seed(produce, plant):
+    return _botany(seed_id(produce), f"{plant['name']} Seeds", plant["seed_description"], plural=True,
+                   produces=produce, vend_kinds=["seed"])
+
+
+BOTANY_ITEMS = by_id(
+    *(_seed(produce, plant) for produce, plant in PLANTS.items()),
+    _botany("watering_can", "Watering Can", "A sturdy can for watering hydroponic planters.",
+            vend_kinds=["liquid", "tool"]),
+    _botany("miracle_grow", "Miracle Grow", "A potent liquid fertilizer for healthier plants.", vend_kinds=["liquid"],
+            ingredients=["nitrogen", "phosphorus", "potassium"]),
+    _botany("plentiful_harvest", "Plentiful Harvest", "A growth serum that promises larger yields.",
+            vend_kinds=["liquid"]),
+    _botany("the_ooze_mutagen", '"The Ooze" Mutagen', "An unstable green mutagen. Handle with care.",
+            vend_kinds=["liquid"]),
+    _botany("trowel", "Trowel", "A small hand tool for digging and transplanting.", vend_kinds=["tool"], attack=6),
+    _botany("chainsaw", "Chainsaw", "A powered saw for clearing stubborn plant growth.", vend_kinds=["tool"],
+            attack=25),
+)
 
 
 PLANTERS_PER_ROW = 4
@@ -243,14 +142,14 @@ def empty_planter():
 
 def planted_from_seed(seed_item, elapsed_seconds):
     """A planter record with seed_item growing in it, planted at elapsed_seconds."""
-    attrs = seed_item.get("attributes") or {}
+    produce = seed_item["attributes"]["produces"]
     return {
         **empty_planter(),
         "occupied": True,
-        "plant": attrs.get("plant_name") or seed_item.get("name", "item"),
-        "seed_id": seed_item.get("id"),
-        "produces": attrs.get("produces"),
-        "growth_class": attrs.get("growth_class") or "crop",
+        "plant": PLANTS[produce]["name"],
+        "seed_id": seed_item["id"],
+        "produces": produce,
+        "growth_class": PLANTS[produce]["growth_class"],
         "planted_at_seconds": elapsed_seconds,
         "growth_stage": 1,
     }
@@ -276,15 +175,13 @@ def restock_vending(botany, elapsed_seconds):
 
 
 def growth_duration_seconds(growth_class):
-    """Return seconds per stage advance for a growth class (defaults to crop)."""
-    return GROWTH_CLASS_SECONDS.get(growth_class, GROWTH_CLASS_SECONDS["crop"])
+    """Return seconds per stage advance for a growth class."""
+    return GROWTH_CLASS_SECONDS[growth_class]
 
 
 def effective_stage_seconds(growth_class, miracle_grow=0.0):
-    """Seconds per stage advance after Miracle Grow's speed bonus (floored)."""
-    base = growth_duration_seconds(growth_class)
-    boosted = base * (1 - float(miracle_grow or 0.0))
-    return max(MIN_STAGE_SECONDS, boosted)
+    """Seconds per stage advance after Miracle Grow's speed bonus."""
+    return growth_duration_seconds(growth_class) * (1 - miracle_grow)
 
 
 def apply_miracle_grow(planter, elapsed_seconds):
@@ -296,15 +193,14 @@ def apply_miracle_grow(planter, elapsed_seconds):
     growth_class = planter["growth_class"]
     old_stage_seconds = effective_stage_seconds(growth_class, planter["miracle_grow"])
     new_stage_seconds = effective_stage_seconds(growth_class, MIRACLE_GROW_SPEED_BONUS)
-    grown = max(0.0, float(elapsed_seconds) - float(planter["planted_at_seconds"]))
+    grown = max(0.0, elapsed_seconds - planter["planted_at_seconds"])
     planter["planted_at_seconds"] = elapsed_seconds - grown * new_stage_seconds / old_stage_seconds
     planter["miracle_grow"] = MIRACLE_GROW_SPEED_BONUS
 
 
 def _stage_timing(planted_at_seconds, growth_class, elapsed_seconds, miracle_grow):
     """(seconds since planting, seconds per stage)."""
-    return (max(0.0, float(elapsed_seconds) - float(planted_at_seconds)),
-            effective_stage_seconds(growth_class, miracle_grow))
+    return max(0.0, elapsed_seconds - planted_at_seconds), effective_stage_seconds(growth_class, miracle_grow)
 
 
 def compute_growth_stage(planted_at_seconds, growth_class, elapsed_seconds, miracle_grow=0.0):
@@ -312,21 +208,16 @@ def compute_growth_stage(planted_at_seconds, growth_class, elapsed_seconds, mira
 
     GROWTH_CLASS_SECONDS is time spent on each stage before advancing; miracle_grow shortens each stage.
     """
-    if planted_at_seconds is None:
-        return 1
     elapsed, stage_len = _stage_timing(planted_at_seconds, growth_class, elapsed_seconds, miracle_grow)
     return min(GROWTH_STAGES, 1 + int(elapsed / stage_len))
 
 
 def growth_stage_label(stage):
-    """Display label for a growth stage."""
-    return GROWTH_STAGE_LABELS.get(stage, "Growing")
+    return GROWTH_STAGE_LABELS[stage]
 
 
 def growth_seconds_to_next_stage(planted_at_seconds, growth_class, elapsed_seconds, miracle_grow=0.0):
-    """Seconds until the next stage advance, or 0 if mature / missing data."""
-    if planted_at_seconds is None:
-        return 0
+    """Seconds until the next stage advance, or 0 if mature."""
     stage = compute_growth_stage(planted_at_seconds, growth_class, elapsed_seconds, miracle_grow)
     if stage >= GROWTH_STAGES:
         return 0
@@ -348,21 +239,16 @@ def refresh_planter_growth(planter, elapsed_seconds):
     """
     if not planter["occupied"]:
         return 0
-    if planter.get("dead"):
-        return int(planter.get("growth_stage") or 1)
+    if planter["dead"]:
+        return planter["growth_stage"]
 
-    planted_at_seconds = planter.get("planted_at_seconds")
-    if planted_at_seconds is None:
-        return int(planter.get("growth_stage") or 1)
-
-    miracle_grow = float(planter.get("miracle_grow") or 0.0)
     raw_stage = compute_growth_stage(
-        planted_at_seconds, planter.get("growth_class"), elapsed_seconds, miracle_grow
+        planter["planted_at_seconds"], planter["growth_class"], elapsed_seconds, planter["miracle_grow"]
     )
-    previous_stage = int(planter.get("growth_stage") or 1)
+    previous_stage = planter["growth_stage"]
 
     if raw_stage > previous_stage:
-        if not planter.get("watered"):
+        if not planter["watered"]:
             planter["dead"] = True
             planter["growth_stage"] = previous_stage
             return previous_stage
@@ -384,6 +270,12 @@ def refresh_all_planters_growth(player_data, elapsed_seconds):
     for planter in planters:
         refresh_planter_growth(planter, elapsed_seconds)
     return planters
+
+
+def needs_water(planter):
+    """Whether the plant, at the growth stage last refreshed, still waits on water to reach the next one."""
+    return (planter["occupied"] and not planter["dead"] and planter["growth_stage"] < GROWTH_STAGES
+            and not planter["watered"])
 
 
 def water_npc_planters(player_data, elapsed_seconds):

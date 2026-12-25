@@ -1,4 +1,4 @@
-from helpers import at, duty_id, give_duty, new_game
+from helpers import at, buttons, ctx, duty_id, give_duty, in_room, last_message, messages, new_game, notes, panel
 from space_online.game.helper_methods.errands import (
     DUTY_EXPIRY_SECONDS,
     MAX_OPEN_DUTIES,
@@ -7,7 +7,7 @@ from space_online.game.helper_methods.errands import (
     open_duties,
     tick_duty_expiry,
 )
-from space_online.game.maps.donut import BAR_KEY, MEDBAY_KEY
+from space_online.game.maps.donut import BAR_KEY, MEDBAY_KEY, SECURITY_KEY
 
 
 def test_a_duty_gets_an_id_and_a_deadline_when_it_goes_on_the_board():
@@ -38,7 +38,7 @@ def test_a_duty_left_too_long_is_missed():
     at(game, 50)
     give_duty(game, kind="treat", room=MEDBAY_KEY, summary="Treat Sam")
     tick_duty_expiry(at(game, DUTY_EXPIRY_SECONDS - 1))
-    assert len(game.player_data["duties"]) == 2 and game._messages == []
+    assert len(game.player_data["duties"]) == 2 and messages(game) == []
     tick_duty_expiry(at(game, DUTY_EXPIRY_SECONDS))
     assert [duty["summary"] for duty in game.player_data["duties"]] == ["Treat Sam"]
     assert game._messages == [("Duty Missed", "You ran out of time: Help at the bar.", "warning")]
@@ -51,8 +51,34 @@ def test_the_duties_panel_opens_from_anywhere_and_lists_what_is_waiting():
     give_duty(game, kind="help", room=BAR_KEY, summary="Help at the bar")
     game.player_data["round"].update(duties_done=2, duties_missed=1)
     game.perform("game.duties", {})
-    panel = game.view()["panel"]
-    assert (panel["type"], panel["title"]) == ("duties", "Duties")
-    assert panel["ctx"] == {"job": "Bartender", "duties": [{"id": duty_id(game), "summary": "Help at the bar",
-                                                           "left": "6m 0s", "answer": False}],
-                            "done": 2, "missed": 1}
+    assert (panel(game)["type"], panel(game)["title"]) == ("duties", "Duties: Bartender")
+    assert ctx(game) == {"title": "Duties: Bartender",
+                         "duties": [{"id": duty_id(game), "summary": "Help at the bar", "left": "6m 0s",
+                                     "answer": False}],
+                         "done": 2, "missed": 1}
+
+
+def paperwork(game):
+    give_duty(game, kind="help", giver="Security Guard", room=SECURITY_KEY, item=None, label="file paperwork",
+              reward=40, summary="Help out")
+    return game
+
+
+HELP = ("Help the Security Guard file paperwork", "room.complete_duty")
+
+
+def test_helping_out_on_a_duty_pays_the_reward():
+    game = paperwork(in_room(SECURITY_KEY))
+    credits = game.player_data["credits"]
+    assert buttons(game)[0] == HELP
+    game.perform("room.complete_duty", {"duty_id": duty_id(game)})
+    assert (game.player_data["credits"], game.player_data["duties"]) == (credits + 40, [])
+    assert last_message(game) == ("Duty Done", "You file paperwork. The Security Guard pays you 40 credits.")
+    assert notes(game)[-1] == "Helped the Security Guard file paperwork for 40 credits."
+
+
+def test_a_duty_shows_under_room_options_for_whoever_runs_the_room():
+    game = paperwork(in_room(SECURITY_KEY, "Administration", "Captain"))
+    assert HELP not in buttons(game)
+    game.perform("room.set_mode", {"mode": "options"})
+    assert buttons(game)[0] == HELP

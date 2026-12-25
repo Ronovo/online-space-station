@@ -1,5 +1,4 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header(p.labels.title) }}
 <div class="toggle-row">
   {% for key, label in p.categories %}
     {{ ui.btn(label, "panel.category", {"name": key}, "btn-small") }}
@@ -11,7 +10,7 @@
   {% for section in p.sections %}
     {% if section.title %}<p class="text-category">{{ section.title }}</p>{% endif %}
     {% for recipe in section.recipes %}
-    <div class="recipe">
+    <div>
       <p class="recipe-name">{{ recipe.name }}:</p>
       <p class="indent"><b>Ingredients:</b> <span class="ingredients">{{ recipe.ingredients }}</span></p>
       {% if recipe.price is not none %}<p class="indent"><b>Price:</b> {{ recipe.price }} credits</p>{% endif %}
@@ -23,7 +22,7 @@
 </div>
 <form class="search-row" data-action="panel.search">
   <label for="recipe-search">Search:</label>
-  <input id="recipe-search" name="query" type="search" maxlength="100" value="{{ p.query }}">
+  <input id="recipe-search" name="query" type="search" maxlength="{{ p.max_query }}" value="{{ p.query }}">
   <button type="submit" class="btn btn-small">Search</button>
   {% if p.labels.ingredients_panel %}{{ ui.btn("Ingredients List", "panel.ingredients", cls="btn-small") }}{% endif %}
 </form>

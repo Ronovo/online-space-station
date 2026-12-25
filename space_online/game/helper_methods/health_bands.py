@@ -15,35 +15,38 @@ def limb_label(limb):
 
 
 def health_band(value):
-    """(status, colour) for a health percentage, where 100 is unhurt. Only 100 is Healthy."""
+    """(status, tone) for a health percentage, where 100 is unhurt. Only 100 is Healthy."""
     if value >= 100:
-        return "Healthy", "green"
+        return "Healthy", "ok"
     if value > 75:
-        return "Minor injuries", "green"
+        return "Minor injuries", "ok"
     if value > 40:
-        return "Injured", "yellow"
-    return "Critical", "red"
+        return "Injured", "caution"
+    return "Critical", "bad"
 
 
 def damage_band(value):
-    """(status, colour) for a damage percentage, where 0 is unhurt."""
+    """(status, tone) for a damage percentage, where 0 is unhurt."""
     if value < 10:
-        return "Clear", "green"
+        return "Clear", "ok"
     if value < 30:
-        return "Mild", "yellow"
+        return "Mild", "caution"
     if value < 60:
-        return "Moderate", "orange"
-    return "Severe", "red"
+        return "Moderate", "warn"
+    return "Severe", "bad"
 
 
 def average_limb_health(member):
     return sum(member["limbs"].values()) / len(member["limbs"])
 
 
+def average_damage(member):
+    return sum(member["damage"].values()) / len(member["damage"])
+
+
 def overall_health(member):
     """Average limb health, scaled down by the average damage taken: 100 is unhurt."""
-    damage = member["damage"]
-    return average_limb_health(member) * (1 - sum(damage.values()) / (len(damage) * 100))
+    return average_limb_health(member) * (1 - average_damage(member) / 100)
 
 
 def is_incapacitated(member):
@@ -64,6 +67,13 @@ def change_limb(member, limb, amount):
     before = member["limbs"][limb]
     member["limbs"][limb] = max(0, min(100, before + amount))
     return before, member["limbs"][limb]
+
+
+def add_damage(member, dtype, amount):
+    """Add amount to a damage type, up to 100. Returns (before, after)."""
+    before = member["damage"][dtype]
+    member["damage"][dtype] = min(100, before + amount)
+    return before, member["damage"][dtype]
 
 
 def reduce_damage(member, dtype, amount):

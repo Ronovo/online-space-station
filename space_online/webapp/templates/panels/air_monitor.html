@@ -1,5 +1,4 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Air Monitor") }}
 <fieldset class="group">
   <legend>Station Air</legend>
   <p class="result">{{ p.gauge }}</p>
@@ -9,7 +8,10 @@
   {% for row in p.limits %}
   <div class="system-row">
     <b>{{ row.name }}</b>
-    <span>{{ "%.1f"|format(row.kpa) }} kPa &nbsp; <b style="color: {{ row.status[1] }}">{{ row.status[0] }}</b></span>
+    <span class="readouts">
+      <span>{{ "%.1f"|format(row.kpa) }} kPa</span>
+      <b class="tone-{{ row.status[1] }}">{{ row.status[0] }}</b>
+    </span>
   </div>
   {% endfor %}
 </fieldset>

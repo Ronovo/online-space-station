@@ -14,9 +14,10 @@ import random
 
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb
+from space_online.game.helper_methods.item_actions import item_use
 from space_online.game.helper_methods.npc_movement import pick_random_hallway_location
+from space_online.game.objects.items import ARTIFACT_ID, remove_one_from_inventory
 
-ARTIFACT_ID = "alien_artifact"
 DEVICES = {"heater": "Heater", "electric": "Electric Box", "impact": "Impact Pad", "xray": "X-ray Scanner"}
 MAX_STRENGTH = 10
 THRESHOLD_RANGE = (3, 7)
@@ -81,7 +82,7 @@ def new_artifact():
             "analysed": False,
             "ready_at": 0,
         }},
-        "actions": ["examine", "use", "drop"],
+        "actions": ["use", "drop"],
     }
 
 
@@ -149,8 +150,17 @@ def use_artifact(game, artifact):
         details["ready_at"] = elapsed + HEALER_RECHARGE_SECONDS
         game.alert(name, f"Green light washes over you. Every limb mends by {HEALER_MEND}%.", note=f"Used the {name}.")
         return False
+    if player_data["round"]["shuttle"]["state"] == "transit":
+        game.alert(name, "It hums and goes quiet. Out here there is nowhere for it to put you.")
+        return False
     details["ready_at"] = elapsed + WARPER_RECHARGE_SECONDS
-    player_data["location"] = pick_random_hallway_location()
-    game.reset_view()
+    game.place_player(pick_random_hallway_location())
     game.alert(name, "The station folds around you, and you are standing somewhere else.", note=f"Used the {name}.")
     return False
+
+
+@item_use(ARTIFACT_ID, offered=is_usable_artifact)
+def _use_analysed_artifact(game, state, item):
+    game.close_panel("item_actions")
+    if use_artifact(game, item):
+        remove_one_from_inventory(game.player_data, state["index"])

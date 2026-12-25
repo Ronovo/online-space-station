@@ -109,12 +109,12 @@
   <li><b>The flight</b>: one thing happens {{ r.FLIGHT_EVENT_RANGE_SECONDS[0] }} to
     {{ r.FLIGHT_EVENT_RANGE_SECONDS[1] }} seconds into the flight, unless an antagonist aboard starts a fight:
     <ul>
-      <li><b>Turbulence</b> hurts a limb by {{ facts.events.TURBULENCE_DAMAGE_RANGE[0] }}-{{
-        facts.events.TURBULENCE_DAMAGE_RANGE[1] }}% if you aren't strapped in, in the bed or in the cell, and spills
-        any Coffee you carry.</li>
+      <li><b>Turbulence</b> hurts a limb by {{ facts.flight_events.TURBULENCE_DAMAGE_RANGE[0] }}-{{
+        facts.flight_events.TURBULENCE_DAMAGE_RANGE[1] }}% if you aren't strapped in, in the bed or in the cell, and
+        spills any Coffee you carry.</li>
       <li><b>Taken Ill</b>: a crew member in the seats needs a remedy from Chemistry. If you carry the right one you
-        can give it to them, and they pay you {{ facts.events.FLIGHT_REMEDY_REWARD_RANGE[0] }}-{{
-        facts.events.FLIGHT_REMEDY_REWARD_RANGE[1] }} credits.</li>
+        can give it to them, and they pay you {{ facts.flight_events.FLIGHT_REMEDY_REWARD_RANGE[0] }}-{{
+        facts.flight_events.FLIGHT_REMEDY_REWARD_RANGE[1] }} credits.</li>
       <li><b>Loose Cargo</b>: grab the crate for whatever is in it, at the risk of a knock, or let it slide.</li>
       <li><b>Central Command</b> asks how the shift went. Your answer only changes what goes in the log.</li>
     </ul>

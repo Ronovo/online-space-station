@@ -1,23 +1,22 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Station Engineering Panel", "Close Panel") }}
 <p class="center">This panel controls the station's power systems and engineering functions.</p>
 
 <section class="eng-section">
   <h3>Main Battery Status</h3>
   <div class="bar-line">
-    <div class="bar"><div class="bar-fill" style="width: {{ p.battery_level }}%; background: {{ p.battery_color }}"></div></div>
+    <div class="bar"><div class="bar-fill tone-{{ p.battery_tone }}" style="width: {{ p.battery_level }}%"></div></div>
     <b>{{ "%.1f"|format(p.battery_level) }}%</b>
   </div>
   <p>Status: {{ p.battery_status }}</p>
-  <p style="color: {{ '#00FF00' if p.solar else '#FF0000' }}">Solar Charging: {{ "ACTIVE" if p.solar else "INACTIVE" }}</p>
-  <p style="color: {{ '#00FF00' if p.engine_output else '#FF0000' }}">Combustion Engine: +{{ "%.2f"|format(p.engine_output) }}% per minute</p>
+  <p class="{{ ui.on_off(p.solar) }}">Solar Charging: {{ "ACTIVE" if p.solar else "INACTIVE" }}</p>
+  <p class="{{ ui.on_off(p.engine_output) }}">Combustion Engine: +{{ "%.2f"|format(p.engine_output) }}% per minute</p>
 </section>
 
 <section class="eng-section">
   <h3>Solar Panel Control</h3>
   <p>Control the deployment and charging state of the station's solar array.</p>
   <div class="button-row">
-    <button type="button" class="btn" data-action="panel.toggle_solar" data-args="{}" style="color: {{ '#00FF00' if p.solar else '#FF0000' }}">Solar Array: {{ "ACTIVE" if p.solar else "INACTIVE" }}</button>
+    {{ ui.btn("Solar Array: " ~ ("ACTIVE" if p.solar else "INACTIVE"), "panel.toggle_solar", cls=ui.on_off(p.solar)) }}
   </div>
 </section>
 
@@ -27,12 +26,12 @@
   <div class="system-row">
     <b>{{ system.name }}</b>
     <span>
-      {% if system.battery %}<span style="color: {{ p.battery_icon_color }}">{{ p.battery_icon }}</span>{% endif %}
+      {% if system.battery %}<span class="tone-{{ p.battery_icon_tone }}">{{ p.battery_icon }}</span>{% endif %}
       {% if system.faulted %}
-        <span style="color: #FF9900">FAULT</span>
+        <span class="tone-warn">FAULT</span>
         {{ ui.btn("Repair", "panel.repair", {"system": system.key}, "btn-small") }}
       {% else %}
-        <span style="color: {{ '#00FF00' if system.online else '#FF0000' }}">{{ "Online" if system.online else "Offline" }}</span>
+        <span class="{{ ui.on_off(system.online) }}">{{ "Online" if system.online else "Offline" }}</span>
       {% endif %}
     </span>
   </div>
@@ -42,24 +41,24 @@
 <section class="eng-section">
   <h3>Advanced Power Controls</h3>
   <p>Configure power distribution and manage system priority.</p>
-  <p class="italic" style="color: #FF9900">Warning: Setting systems to 0 may have harmful effects on the station's environment and crew.</p>
+  <p class="italic tone-warn">
+    Warning: Setting systems to 0 may have harmful effects on the station's environment and crew.
+  </p>
   <p><b>System Power Priority</b></p>
   <p class="italic muted">Higher settings increase power consumption. Setting systems to 0 turns them off completely.</p>
   {% for system in p.systems %}
-  <div class="slider-row">
-    <label for="level-{{ system.key }}">{{ system.name }}</label>
-    <input id="level-{{ system.key }}" type="range" min="0" max="10" step="1" value="{{ system.value }}"
-           data-action="panel.set_level" data-args='{{ {"system": system.key}|tojson }}'>
-    <output for="level-{{ system.key }}">{{ system.value }}</output>
-    <span class="draw" style="color: {{ system.draw.color }}">{{ system.draw.text }}</span>
-  </div>
+  {% call ui.slider("level-" ~ system.key, system.name, "panel.set_level", system.value, p.max_level,
+                    args={"system": system.key}) %}
+    <span class="draw tone-{{ system.draw.tone }}">{{ system.draw.text }}</span>
+  {% endcall %}
   {% endfor %}
 
   <p><b>Power Management Mode</b></p>
   <div class="radio-list">
     {% for label, mode in p.power_modes %}
     <label class="radio">
-      <input type="radio" name="power_mode" value="{{ mode }}"{% if mode == p.power_mode %} checked{% endif %}
+      <input id="power-mode-{{ mode }}" type="radio" name="power_mode" value="{{ mode }}"
+             {%- if mode == p.power_mode %} checked{% endif %}
              data-action="panel.set_power_mode" data-args='{{ {"mode": mode}|tojson }}'>
       {{ label }}
     </label>

@@ -14,10 +14,12 @@ from helpers import (
     index_of,
     item_action,
     last_message,
+    messages,
     new_game,
     notes,
     panel,
     reopen,
+    reports,
 )
 from space_online.game.helper_methods import smoking
 from space_online.game.maps.donut import DEPARTURES_KEY
@@ -27,19 +29,16 @@ CARTON = "Carton of Cigarettes"
 
 
 def at_the_machine():
-    """A new game in Departures with the vending machine open."""
     game = in_room(DEPARTURES_KEY)
     game.perform("room.vending_machine", {})
     return game
 
 
 def holding(left=None, right=None):
-    """A new game with these items in the hands and the inventory open."""
     return reopen(hold(new_game(), left, right), "inventory")
 
 
 def held(game, side, name):
-    """Press the button of an action of the item in a hand."""
     game.perform("panel.held_action", {"side": side, "name": name})
 
 
@@ -54,11 +53,19 @@ def body(game):
 
 
 def smoker(lighter_lit=True):
-    """A cigarette in the left hand and a lighter in the right."""
     game = holding("cigarette", "lighter")
     if lighter_lit:
         held(game, "right", "turn_on")
     return game
+
+
+def test_a_lighter_taken_from_a_stack_lights_without_lighting_the_rest():
+    game = give(new_game(), "lighter", "lighter")
+    item_action(game, index_of(game, "lighter"), "equip")
+    game.perform("panel.choose", {"side": "left"})
+    held(reopen(game, "inventory"), "left", "turn_on")
+    assert (game.player_data["hands"]["left"]["attributes"]["lit"],
+            game.player_data["inventory"][0]["attributes"]["lit"]) == (True, False)
 
 
 def test_the_departures_machine_sells_five_cartons_and_five_lighters_a_shift():
@@ -161,7 +168,7 @@ def test_a_held_lighter_is_turned_on_and_off():
     assert last_message(game) == ("Lighter", "You turn the lighter on. A small flame burns.")
     assert (hand_actions(game), ctx(game)["hands"][0]["held"]) == ([["turn_off"], []], "Lighter (lit)")
     held(game, "left", "turn_on")
-    assert len(game._messages) == 1
+    assert len(messages(game)) == 1
     held(game, "left", "turn_off")
     assert last_message(game) == ("Lighter", "You turn the lighter off.")
     assert game.player_data["hands"]["left"]["attributes"] == {"lit": False}
@@ -200,7 +207,7 @@ def test_a_cigarette_does_not_light_from_another_lit_cigarette_or_with_nothing()
     held(game, "left", "light")
     game.player_data["hands"]["right"] = None
     held(game, "left", "light")
-    assert [title for title, *_ in game._messages] == ["Cigarette", "Cigarette"]
+    assert reports(game) == ["Cigarette", "Cigarette"]
     assert game.player_data["hands"]["left"]["attributes"] == {"lit": False}
 
 
@@ -244,12 +251,11 @@ def test_a_lit_cigarette_cannot_be_put_away_until_it_is_put_out():
 def test_a_held_action_needs_an_item_in_that_hand_that_offers_it():
     game = holding("lighter", "trowel")
     assert hand_actions(game) == [["turn_on"], []]
-    for side, name in (("left", "open"), ("left", "smoke"), ("left", "not_an_action"), ("right", "turn_on"),
-                       ("tail", "turn_on")):
+    for side, name in (("left", "open"), ("left", "smoke"), ("left", "not_an_action"), ("right", "turn_on")):
         held(game, side, name)
     game.player_data["hands"]["left"] = None
     held(game, "left", "turn_on")
-    assert game._messages == []
+    assert messages(game) == []
     assert hand_actions(game) == [[], []]
 
 

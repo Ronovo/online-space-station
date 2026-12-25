@@ -14,9 +14,9 @@
       <div><span class="label">Last played</span> {{ updated_at|replace("T", " ") }}</div>
     </div>
     <a class="btn btn-primary btn-wide" href="{{ url_for('play') }}">Continue</a>
-    {% if shift.round.mode != "career" %}
+    {% if can_abandon %}
     <form method="post" action="{{ url_for('abandon_round') }}" class="center">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {{ csrf_field() }}
       <button class="btn btn-small" type="submit">Abandon Round</button>
     </form>
     {% endif %}
@@ -50,10 +50,9 @@
       <div><span class="label">Rounds</span> {{ career.rounds }} completed</div>
       <div><span class="label">Revive</span> {{ revive_cost }} credits if you die</div>
     </div>
-    {% set locked = ladder|reject('in', unlocked)|list %}
     <ol class="ladder">
-      {% for job in ladder if job in unlocked %}
-      <li class="ladder-open"><span>{{ job }}</span><span>{{ job_salary(job) }} cr / 10 min</span></li>
+      {% for job in unlocked %}
+      <li class="ladder-open"><span>{{ job }}</span><span>{{ salary_label(job) }}</span></li>
       {% endfor %}
     </ol>
     {% if locked %}
@@ -61,7 +60,7 @@
       <summary>Show {{ locked|length }} locked jobs</summary>
       <ol class="ladder">
         {% for job in locked %}
-        <li class="ladder-locked"><span>{{ job }}</span><span>{{ job_salary(job) }} cr / 10 min</span></li>
+        <li class="ladder-locked"><span>{{ job }}</span><span>{{ salary_label(job) }}</span></li>
         {% endfor %}
       </ol>
     </details>
@@ -79,26 +78,16 @@
       </ul>
     </details>
     {% if pick_from %}
-    <form method="post" action="{{ url_for('unlock_job_route') }}" class="form-stack narrow-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>Your last shift ended without a new job. Pick one to unlock.
-        <select name="job">
-          {% for job in pick_from %}
-          <option value="{{ job }}">{{ job }} - {{ job_salary(job) }} cr / 10 min</option>
-          {% endfor %}
-        </select>
-      </label>
-      <button class="btn btn-primary" type="submit">Unlock Job</button>
-    </form>
+    {% include "_unlock_job_form.html" %}
     {% endif %}
     {% if not shift %}
     <form method="post" action="{{ url_for('start_round') }}" class="form-stack narrow-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {{ csrf_field() }}
       <input type="hidden" name="mode" value="career">
       <label>Job for this shift
         <select name="job">
           {% for job in unlocked|reverse %}
-          <option value="{{ job }}">{{ job }} - {{ job_salary(job) }} cr / 10 min</option>
+          <option value="{{ job }}">{{ job }} - {{ salary_label(job) }}</option>
           {% endfor %}
         </select>
       </label>
@@ -108,7 +97,7 @@
     <details>
       <summary>Delete career</summary>
       <form method="post" action="{{ url_for('delete_character') }}" class="danger-zone">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {{ csrf_field() }}
         <h2>Delete Career</h2>
         <p>This permanently erases your career, its credits and unlocks, and any round in progress.</p>
         <label class="checkbox">
@@ -125,10 +114,10 @@
       and the career is over.
     </p>
     <form method="post" action="{{ url_for('new_career_route') }}" class="form-stack narrow-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {{ csrf_field() }}
       <label for="career-name">Character name</label>
       <div class="inline">
-        <input type="text" id="career-name" name="name" maxlength="40" required>
+        <input type="text" id="career-name" name="name" maxlength="{{ max_name_length }}" required>
         <button class="btn btn-small" type="button" data-random-name="career-name">Random</button>
       </div>
       <button class="btn btn-primary" type="submit">Start Career</button>
@@ -142,10 +131,11 @@
     <p>One round in any job. Nothing from it is kept, and your career is not touched.</p>
     {% if not shift %}
     <form method="post" action="{{ url_for('start_round') }}" class="form-stack narrow-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {{ csrf_field() }}
       <label for="round-name">Character name</label>
       <div class="inline">
-        <input type="text" id="round-name" name="name" maxlength="40" value="{{ career.name if career else '' }}" required>
+        <input type="text" id="round-name" name="name" maxlength="{{ max_name_length }}"
+               value="{{ career.name if career else '' }}" required>
         <button class="btn btn-small" type="button" data-random-name="round-name">Random</button>
       </div>
       <label>Job

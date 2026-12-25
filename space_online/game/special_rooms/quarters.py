@@ -1,3 +1,4 @@
+from space_online.game.helper_methods.game_clock import carry
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb
 from space_online.game.helper_methods.rounds import BED_SECTION
 from space_online.game.helper_methods.ui_panels import panel_action, register_panel
@@ -5,7 +6,10 @@ from space_online.game.maps.donut import QUARTERS_KEY
 from space_online.game.objects.items import (
     add_to_inventory,
     format_inventory_label,
+    item_at,
+    item_in,
     remove_one_from_inventory,
+    stack_into,
 )
 from space_online.game.special_rooms.shared import RoomBase, lighting_chrome, room_action
 
@@ -16,13 +20,14 @@ SHUTTLE_BED_HEAL_PER_MINUTE = 30
 
 class Quarters(RoomBase):
     ROOM_TITLE = "Your Quarters"
+    DOOR_KEY = QUARTERS_KEY
 
     def view(self):
         style = lighting_chrome(self.player_data)
         return {
             "type": "quarters",
             "title": self.ROOM_TITLE,
-            "heading": "Your Quarters",
+            "heading": self.ROOM_TITLE,
             "description": "A small living quarters with basic amenities.",
             "light": style["light"],
             "style": style,
@@ -77,10 +82,7 @@ def tick_rest(game, delta_seconds):
     if rate is None:
         player_data["resting"] = False
         return
-    timers = player_data["damage_timers"]
-    mend = timers.get("rest_acc", 0.0) + rate * delta_seconds / 60
-    whole = int(mend)
-    timers["rest_acc"] = mend - whole
+    whole = carry(player_data["damage_timers"], "rest_acc", rate * delta_seconds / 60)
     if whole:
         for limb in LIMBS:
             change_limb(player_data, limb, whole)
@@ -91,13 +93,14 @@ def storage_locker_panel(game, state):
     return {
         "locker": [
             {
+                "id": item["id"],
                 "label": format_inventory_label(item),
                 "description": item.get("description", ""),
             }
             for item in game.player_data["locker_inventory"]
         ],
         "inventory": [
-            {"label": format_inventory_label(item)}
+            {"id": item["id"], "label": format_inventory_label(item)}
             for item in game.player_data["inventory"]
         ],
     }
@@ -111,8 +114,7 @@ def _item_note_name(item):
 def take(game, state, args):
     locker_inventory = game.player_data["locker_inventory"]
     locker_index = int(args["index"])
-    if not (0 <= locker_index < len(locker_inventory)):
-        game.alert("Error", "Invalid locker item.", kind="error")
+    if item_in(locker_inventory, locker_index, args.get("item_id")) is None:
         return
 
     taken_item = locker_inventory.pop(locker_index)
@@ -122,18 +124,15 @@ def take(game, state, args):
 
 @panel_action("storage_locker")
 def store(game, state, args):
-    item_index = int(args["index"])
-    if not (0 <= item_index < len(game.player_data.get("inventory", []))):
-        game.alert("Error", "Invalid item index.", kind="error")
+    index = int(args["index"])
+    if item_at(game, index, args.get("item_id")) is None:
         return
-
-    note_name = _item_note_name(game.player_data["inventory"][item_index])
-    removed = remove_one_from_inventory(game.player_data, item_index)
-    game.player_data["locker_inventory"].insert(0, removed.copy())
-    game.add_note(f"Stored {note_name} in locker.")
+    removed = remove_one_from_inventory(game.player_data, index)
+    stack_into(game.player_data["locker_inventory"], removed)
+    game.add_note(f"Stored {_item_note_name(removed)} in locker.")
 
 
-@register_panel("computer", "Computer Terminal")
+@register_panel("computer", "Computer Terminal", close_label=None)
 def computer_panel(game, state):
     return {}
 

@@ -1,5 +1,4 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Storage Locker") }}
 <div class="two-columns">
   <fieldset class="group">
     <legend>Locker Items</legend>
@@ -10,10 +9,10 @@
           <div class="item-name">{{ item.label }}</div>
           <div class="item-desc">{{ item.description }}</div>
         </div>
-        {{ ui.btn("Take", "panel.take", {"index": loop.index0}, "btn-small") }}
+        {{ ui.btn("Take", "panel.take", {"index": loop.index0, "item_id": item.id}, "btn-small") }}
       </div>
       {% else %}
-      <p>The storage locker is empty.</p>
+      <p class="list-empty">The storage locker is empty.</p>
       {% endfor %}
     </div>
   </fieldset>
@@ -23,10 +22,10 @@
       {% for item in p.inventory %}
       <div class="item-card">
         <div class="item-name">{{ item.label }}</div>
-        {{ ui.btn("Store in Locker", "panel.store", {"index": loop.index0}, "btn-small") }}
+        {{ ui.btn("Store in Locker", "panel.store", {"index": loop.index0, "item_id": item.id}, "btn-small") }}
       </div>
       {% else %}
-      <p>Your inventory is empty.</p>
+      <p class="list-empty">Your inventory is empty.</p>
       {% endfor %}
     </div>
   </fieldset>

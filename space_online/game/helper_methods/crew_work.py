@@ -1,6 +1,6 @@
 """The work the NPC crew get on with by themselves, on the master clock.
 
-Each kind of work belongs to a post, a job in a room. post_worker() says who is doing a post's work right now: its
+Each kind of work belongs to a post, a job in a room. post_status() says who is doing a post's work right now: its
 holder, or whoever covers for them (see posts).
 
 Besides keeping the crew on their feet and the power on, that work is what fills the station stores (see stores)
@@ -25,7 +25,7 @@ from space_online.game.helper_methods.engine import (
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
 from space_online.game.helper_methods.hazards import HAZARDS, clear_hazard, hazard_rooms
 from space_online.game.helper_methods.health_bands import heal_fully, is_incapacitated, overall_health
-from space_online.game.helper_methods.mixing import add_to_stock
+from space_online.game.helper_methods.mixing import add_to_stock, in_section
 from space_online.game.helper_methods.posts import post_status
 from space_online.game.helper_methods.station_air import (
     RESERVOIR_LOW,
@@ -35,7 +35,7 @@ from space_online.game.helper_methods.station_air import (
     reservoir_tainted,
     vent_station,
 )
-from space_online.game.helper_methods.stores import KITCHEN_PRODUCE, add_to_stores, take_from_stores
+from space_online.game.helper_methods.stores import add_to_stores, take_from_stores
 from space_online.game.maps.donut import (
     ATMOSPHERICS_KEY,
     BAR_KEY,
@@ -50,20 +50,25 @@ from space_online.game.maps.donut import (
 )
 from space_online.game.objects.botany_items import (
     BOTANY_ITEMS,
-    BOTANY_SEED_IDS,
     GROWTH_STAGES,
+    PLANTS,
     empty_planter,
+    needs_water,
     planted_from_seed,
     refresh_planter_growth,
+    seed_id,
     water_npc_planters,
 )
 from space_online.game.objects.chemicals import STORE_REMEDY_IDS
-from space_online.game.objects.dishes import DISHES, PANTRY_INGREDIENTS
-from space_online.game.objects.drinks import BASIC_RECIPES
+from space_online.game.objects.dishes import DISHES
+from space_online.game.objects.drinks import MIXED_DRINKS
+from space_online.game.objects.food import KITCHEN_PRODUCE_IDS
 from space_online.game.objects.gases import AIR, ROOM_TEMP
-from space_online.game.helper_methods.power_constants import system_name
+from space_online.game.objects.items import shelf_group
+from space_online.game.helper_methods.power_constants import SYSTEM_NAMES
 from space_online.game.helper_methods.station_power import (
     POWER_MODE_LEVELS,
+    power_up_blocked,
     repair_system,
     set_system_level,
     switch_solar,
@@ -93,11 +98,6 @@ def _worker_named(worker, job):
     return f"With no {job} on duty, {worker['job']} {worker['name']}"
 
 
-def post_worker(game, job, room_key):
-    """The NPC doing the work of job's post in room_key right now, or None when nobody is."""
-    return post_status(game, job, room_key).worker
-
-
 def _treat_the_worst_hurt(game, worker):
     """The doctor puts the crew member in the worst shape back on their feet."""
     patients = [npc for npc in game.station_crew if npc is not worker and is_incapacitated(npc)]
@@ -119,40 +119,38 @@ def _keep_the_power_on(game, worker):
     engine's bay, which they send back down the tube to Atmospherics."""
     power = game.player_data["station_power"]
     engine = game.player_data["engine"]
+    who = _worker_named(worker, "Engineer")
     burning = hazard_rooms(game.player_data)
     if burning:
         room_key, kind = burning[0]
         clear_hazard(game.player_data, room_key)
-        message = (f"{_worker_named(worker, 'Engineer')} deals with the {HAZARDS[kind]['name']} "
-                   f"in the {ROOMS[room_key].name}.")
+        message = f"{who} deals with the {HAZARDS[kind]['name']} in the {ROOMS[room_key].name}."
     elif power["faults"]:
         system_key = power["faults"][0]
         repair_system(game, system_key)
-        message = f"{_worker_named(worker, 'Engineer')} repairs the {system_name(system_key)}."
+        message = f"{who} repairs the {SYSTEM_NAMES[system_key]}."
     elif switch_solar(power, True):
-        message = f"{_worker_named(worker, 'Engineer')} restarts the solar array."
-    elif power["system_levels"]["life_support"] == 0 and power["battery_level"] > 0:
+        message = f"{who} restarts the solar array."
+    elif power["system_levels"]["life_support"] == 0 and not power_up_blocked(power, "life_support"):
         set_system_level(game, "life_support", POWER_MODE_LEVELS[power["power_mode"]]["life_support"])
-        message = f"{_worker_named(worker, 'Engineer')} brings life support back up."
+        message = f"{who} brings life support back up."
     elif engine["coolant_fault"]:
         engine["coolant_fault"] = False
-        message = f"{_worker_named(worker, 'Engineer')} repairs the engine's coolant line."
+        message = f"{who} repairs the engine's coolant line."
     elif engine["running"] and engine["hot"] > HOT_LIMIT:
         engine["running"] = False
-        message = f"{_worker_named(worker, 'Engineer')} shuts down the overheating combustion engine."
+        message = f"{who} shuts down the overheating combustion engine."
     elif not engine["running"] and not wrecked(engine) and fit_lines(engine):
         engine.update(settings=dict(SAFE_SETTINGS), running=True)
-        message = f"{_worker_named(worker, 'Engineer')} lights the combustion engine."
+        message = f"{who} lights the combustion engine."
     elif power["dimmed_from"] is not None:
         set_system_level(game, "hallway_lighting", power["dimmed_from"])
         power["dimmed_from"] = None
-        message = (f"{_worker_named(worker, 'Engineer')} restores the hallway lighting and reports to Security that "
-                   "someone tampered with it.")
+        message = f"{who} restores the hallway lighting and reports to Security that someone tampered with it."
         if game.player_data["job"] == "Security Guard":
             game.page("Engineering", TAMPERED_LIGHTS_PAGE)
     elif returned := send_back_empty(engine, game.player_data["atmos"]["canisters"]):
-        message = (f"{_worker_named(worker, 'Engineer')} sends the empty {returned['label']} back down the tube to "
-                   "Atmospherics.")
+        message = f"{who} sends the empty {returned['label']} back down the tube to Atmospherics."
     else:
         return
     game.announce("Engineering", message, note=True)
@@ -165,11 +163,7 @@ def _send_up_ore(game, worker):
 def _send_produce(game, worker):
     """The botanist sends the kitchen one of whatever it is shortest of."""
     produce = game.player_data["stores"]["produce"]
-    add_to_stores(game.player_data, min(KITCHEN_PRODUCE, key=lambda item_id: produce[KITCHEN_PRODUCE[item_id]]))
-
-
-def _seed_for(item_id):
-    return next(BOTANY_ITEMS[seed] for seed in BOTANY_SEED_IDS if BOTANY_ITEMS[seed]["attributes"]["produces"] == item_id)
+    add_to_stores(game.player_data, min(KITCHEN_PRODUCE_IDS, key=lambda item_id: produce[item_id]))
 
 
 def _tend_the_planters(game, worker):
@@ -193,10 +187,9 @@ def _tend_the_planters(game, worker):
     growing = Counter(planter["produces"] for planter in planters if planter["tended_by"] == "npc")
     empty = next((planter for planter in planters if not planter["occupied"]), None)
     if empty is not None:
-        seeds = {item_id: _seed_for(item_id) for item_id in KITCHEN_PRODUCE}
-        wanted = min(seeds, key=lambda item_id: (produce[KITCHEN_PRODUCE[item_id]] + growing[item_id],
-                                                 seeds[item_id]["attributes"]["growth_class"] != "crop"))
-        empty.update(planted_from_seed(seeds[wanted], elapsed), tended_by="npc")
+        wanted = min(KITCHEN_PRODUCE_IDS, key=lambda item_id: (produce[item_id] + growing[item_id],
+                                                               PLANTS[item_id]["growth_class"] != "crop"))
+        empty.update(planted_from_seed(BOTANY_ITEMS[seed_id(wanted)], elapsed), tended_by="npc")
     water_npc_planters(game.player_data, elapsed)
 
 
@@ -205,8 +198,7 @@ def _ask_for_water(game):
     elapsed = get_elapsed_seconds(game.player_data)
     for index, planter in enumerate(game.player_data["botany"]["planters"]):
         stage = refresh_planter_growth(planter, elapsed)
-        thirsty = (planter["tended_by"] == "npc" and planter["occupied"] and not planter["dead"]
-                   and stage < GROWTH_STAGES and not planter["watered"])
+        thirsty = planter["tended_by"] == "npc" and needs_water(planter)
         if thirsty and planter["asked_at_stage"] != stage and random.random() < BOTANIST_ASK_CHANCE:
             planter["asked_at_stage"] = stage
             game.page("Botany", f"Could someone water planter {index + 1}? I'm away from the lab.")
@@ -221,18 +213,21 @@ def _cook_a_dish(game, worker):
     produce = game.player_data["stores"]["produce"]
     stock = game.player_data["kitchen_stock"]
 
+    def needs(dish):
+        return DISHES[dish]["attributes"]["ingredients"]
+
     def can_cook(dish):
-        needs = Counter(DISHES[dish]["ingredients"])
         return stock.get(dish, 0) < MAX_READY and all(
-            produce[name] >= count if name in produce else name in PANTRY_INGREDIENTS for name, count in needs.items())
+            produce[item_id] >= count if item_id in produce else shelf_group(item_id, "stove")
+            for item_id, count in Counter(needs(dish)).items())
 
     dishes = [dish for dish in DISHES if can_cook(dish)]
     if not dishes:
         return
     dish = random.choice(dishes)
-    for name in DISHES[dish]["ingredients"]:
-        if name in produce:
-            produce[name] -= 1
+    for item_id in needs(dish):
+        if item_id in produce:
+            produce[item_id] -= 1
     add_to_stock(stock, dish)
 
 
@@ -274,7 +269,7 @@ def _tend_the_air(game, worker):
 
 def _mix_a_drink(game, worker):
     stock = game.player_data["bar_mixed_stock"]
-    drinks = [drink for drink in BASIC_RECIPES if stock.get(drink, 0) < MAX_READY]
+    drinks = [drink for drink in in_section(MIXED_DRINKS, "basic") if stock.get(drink, 0) < MAX_READY]
     if drinks:
         add_to_stock(stock, random.choice(drinks))
 
@@ -300,7 +295,7 @@ CREW_WORK = {
 
 def next_work_in(game, job, room_key):
     """Seconds until the next turn of work at job's post in room_key, or None while nobody is doing it."""
-    if post_worker(game, job, room_key) is None:
+    if post_status(game, job, room_key).worker is None:
         return None
     interval, _ = CREW_WORK[(job, room_key)]
     return max(0, game.player_data["crew_work"].get(room_key, interval) - get_elapsed_seconds(game.player_data))
@@ -314,7 +309,7 @@ def tick_crew_work(game):
         if elapsed < due_at.setdefault(room_key, interval):
             continue
         due_at[room_key] = elapsed + interval
-        worker = post_worker(game, job, room_key)
+        worker = post_status(game, job, room_key).worker
         if worker is not None:
             work(game, worker)
         elif job == "Botanist":

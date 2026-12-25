@@ -1,4 +1,4 @@
-from helpers import crew, fix_random, html, hurt_badly, last_message, new_game, open_station, station, threat
+from helpers import crew, ctx, fix_random, html, hurt_badly, last_message, new_game, open_station, station, threat
 from space_online.game.helper_methods import antagonists, jail
 from space_online.game.helper_methods.antagonists import (
     OBJECTIVES,
@@ -19,8 +19,8 @@ from space_online.game.helper_methods.rounds import ANTAGONIST
 from space_online.game.maps.donut import SECURITY_KEY, location_from_key
 
 
-def rolls(monkeypatch, pick=lambda options: options[0]):
-    fix_random(monkeypatch, antagonists, pick=pick)
+def rolls(monkeypatch, **fixed):
+    fix_random(monkeypatch, antagonists, **fixed)
 
 
 def threats_act(game, seconds):
@@ -152,7 +152,7 @@ def test_a_held_prisoner_shows_as_held_and_cannot_be_pardoned_or_kept_longer():
     arrest_member(host, game=game)
     game.player_data["location"] = location_from_key(SECURITY_KEY)
     open_station(game, "security_station", "view_jail")
-    row = game.view()["panel"]["ctx"]["rows"][0]
+    row = ctx(game)["rows"][0]
     assert row["label"].startswith(f"{host['name']} (Bartender) - held for Central Command | Charge:")
     game.perform("panel.select", {"name": host["name"]})
     for action in ("pardon", "add_time"):
@@ -173,7 +173,7 @@ def test_the_incident_log_lists_the_incidents_newest_first(app, monkeypatch):
             npc["in_jail"] = True
     threats_act(game, 65)
     threats_act(game, 200)
-    incidents = game.view()["panel"]["ctx"]["incidents"]
+    incidents = ctx(game)["incidents"]
     assert [(incident["time"], incident["where"], incident["away"]) for incident in incidents] == [
         ("T+3m", "Engineering Bay", "nobody"), ("T+1m", "Engineering Bay", "nobody")]
     page = html(app, game)
@@ -184,5 +184,5 @@ def test_every_arrest_runs_the_arrest_hooks(monkeypatch):
     seen = []
     monkeypatch.setattr(jail, "ARREST_HOOKS", [lambda game, member: seen.append(member["name"])])
     game = new_game()
-    arrest_member(game.player_data, game=game, is_player=True, show_message=False)
+    arrest_member(game.player_data, game=game, show_message=False)
     assert seen == ["Ada"]

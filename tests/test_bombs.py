@@ -3,19 +3,28 @@ from flask import render_template
 
 from helpers import (
     at,
+    at_atmospherics_station,
+    board_shuttle,
     choose,
     ctx,
     feedback,
     fix_random,
+    give_tank,
+    in_atmospherics,
+    in_room,
     item_action,
     messages,
     new_game,
     open_station,
+    panel,
     reopen,
+    seated,
     select_item,
+    station,
     tank_mix,
+    threat,
 )
-from space_online.game.helper_methods import antagonists, bombs, gas_mix, random_events
+from space_online.game.helper_methods import antagonists, bombs, gas_mix, job_events
 from space_online.game.helper_methods.antagonists import THREAT_TYPES, tick_threats
 from space_online.game.helper_methods.bombs import (
     BLAST_SIZES,
@@ -34,13 +43,20 @@ from space_online.game.helper_methods.bombs import (
     planted_bomb,
     tick_bombs,
 )
-from space_online.game.helper_methods.random_events import build_job_event
-from space_online.game.helper_methods.rounds import ANTAGONIST, PEACEFUL, round_over
+from space_online.game.helper_methods.job_events import build_job_event
+from space_online.game.helper_methods.rounds import ANTAGONIST, PEACEFUL, round_over, tick_round
 from space_online.game.maps import donut
-from space_online.game.maps.donut import ATMOSPHERICS_KEY, BAR_KEY, KITCHEN_KEY, QUARTERS_KEY, RESEARCH_KEY
+from space_online.game.maps.donut import (
+    ATMOSPHERICS_KEY,
+    BAR_KEY,
+    DEPARTURES_KEY,
+    KITCHEN_KEY,
+    QUARTERS_KEY,
+    RESEARCH_KEY,
+)
 from space_online.game.objects.gases import GAS_TANK, ROOM_TEMP
 from space_online.game.objects.items import BOMB_ID, GAS_TANK_ID, TRANSFER_VALVE_ID, add_to_inventory, get_item_definition
-from space_online.game.special_rooms.engineering import FABRICATABLE_ITEM_IDS, FABRICATION_ORE
+from space_online.game.special_rooms.engineering import FABRICATION_ORE
 
 HALL = donut.location_key(donut.location_from_tile(donut.ROOMS[BAR_KEY].hallway))
 
@@ -55,12 +71,6 @@ def hot_bomb(fill=1.0, oxidizer=None):
 def dud():
     """Plasma and Oxygen, both full and at room temperature: too cold to burn."""
     return new_bomb([tank_mix("Plasma"), tank_mix("Oxygen")])
-
-
-def tank(contents):
-    item = get_item_definition(GAS_TANK_ID)
-    item["attributes"]["contents"] = contents
-    return item
 
 
 def ids(items):
@@ -84,7 +94,6 @@ def first_limb(monkeypatch):
 
 
 def open_valve(game):
-    """Open the valve of the carried bomb at index 0 and confirm it."""
     item_action(game, 0, "open_transfer_valve")
     choose(game, "Open It")
 
@@ -95,15 +104,8 @@ def carrying_bomb(bomb, **kwargs):
     return game
 
 
-def loose_threat(kind="Alien", **changes):
-    return {"type": kind, "crew_name": None, "name": f"the {kind}", "acts": 1, "revealed": True,
-            "hp": THREAT_TYPES[kind]["hp"], "location": None, "fate": None, **changes}
-
-
-# --- The valve and putting a bomb together --------------------------------------------------------------------------
-
 def test_the_valve_is_free_once_a_shift_at_the_tank_rack_and_more_come_from_the_fabricator():
-    game = stand_in(new_game("Science", "Scientist", post=ATMOSPHERICS_KEY), ATMOSPHERICS_KEY)
+    game = in_atmospherics()
     open_station(game, "atmospherics_station", "take_tanks")
     assert TRANSFER_VALVE_ID in ids(game.player_data["inventory"])
     assert messages(game)[-1] == ("Tank Rack", "You take the shift's one Tank Transfer Valve from the rack. The "
@@ -111,7 +113,7 @@ def test_the_valve_is_free_once_a_shift_at_the_tank_rack_and_more_come_from_the_
     game.player_data["inventory"] = []
     game.perform("room.take_tanks", {})
     assert ids(game.player_data["inventory"]) == [GAS_TANK_ID, "gas_analyzer"]
-    assert TRANSFER_VALVE_ID in FABRICATABLE_ITEM_IDS["Tool"] and FABRICATION_ORE[TRANSFER_VALVE_ID] == 3
+    assert FABRICATION_ORE[TRANSFER_VALVE_ID] == 3
 
 
 def assembly(*contents):
@@ -119,7 +121,7 @@ def assembly(*contents):
     game = new_game()
     add_to_inventory(game.player_data, get_item_definition(TRANSFER_VALVE_ID))
     for gas in contents:
-        add_to_inventory(game.player_data, tank(gas))
+        give_tank(game, gas)
     item_action(game, 0, "use")
     return game
 
@@ -127,7 +129,7 @@ def assembly(*contents):
 def test_using_the_valve_picks_two_carried_tanks_by_their_pressure_and_assembles_one_bomb():
     plasma, oxygen, spare = tank_mix("Plasma", 1, 500), tank_mix("Oxygen", 1), tank_mix("Nitrogen", 0.5)
     game = assembly(plasma, oxygen, spare)
-    assert game.view()["panel"]["type"] == "transfer_valve"
+    assert panel(game)["type"] == "transfer_valve"
     assert [row["label"] for row in ctx(game)["tanks"]] == ["Gas Tank: 1000.0 kPa", "Gas Tank: 1000.0 kPa",
                                                              "Gas Tank: 500.0 kPa"]
     game.perform("panel.assemble", {})
@@ -169,10 +171,17 @@ def test_an_armed_bomb_has_to_be_disarmed_before_it_comes_apart():
     assert ids(game.player_data["inventory"]) == [BOMB_ID]
 
 
+def test_taking_apart_a_bomb_that_is_no_longer_carried_does_nothing():
+    game = carrying_bomb(hot_bomb())
+    game.open_panel("transfer_valve")
+    game.perform("panel.take_apart", {"index": 1})
+    assert (ctx(game)["feedback"], ids(game.player_data["inventory"])) == (None, [BOMB_ID])
+
+
 def test_the_valve_panel_closes_once_there_is_no_valve_or_bomb_to_work_on():
     game = assembly()
     game.player_data["inventory"] = []
-    assert game.view()["panel"]["type"] == "inventory"
+    assert panel(game)["type"] == "inventory"
 
 
 def test_examining_a_bomb_reads_both_gauges_and_the_analyzer_reads_each_side():
@@ -186,8 +195,6 @@ def test_examining_a_bomb_reads_both_gauges_and_the_analyzer_reads_each_side():
     assert lines[1:] == ["Bomb tank 1: 500.0 kPa, 500 K: Plasma 100.0%",
                          "Bomb tank 2: 1000.0 kPa, 293 K: Oxygen 100.0%"]
 
-
-# --- What opening the valve would do -----------------------------------------------------------------------------
 
 def test_the_blast_sizes_rise_clear_of_an_unburnt_merge():
     unburnt = new_bomb([tank_mix("Plasma", 1, 500), tank_mix("Nitrogen", 1)])
@@ -212,8 +219,6 @@ def test_working_out_a_blast_leaves_the_bomb_as_it_was():
     assert bomb["attributes"]["contents"] == before
 
 
-# --- What a blast does ---------------------------------------------------------------------------------------------
-
 def crew_at(game, key, count=1):
     crew = game.station_crew[:count]
     for npc in crew:
@@ -224,7 +229,7 @@ def crew_at(game, key, count=1):
 @pytest.mark.parametrize("fill, size", [(0.25, "Small"), (0.5, "Medium")])
 def test_a_small_or_medium_blast_in_a_room_starts_a_fire_and_hurts_everyone_there(monkeypatch, fill, size):
     first_limb(monkeypatch)
-    game = stand_in(new_game(), KITCHEN_KEY)
+    game = in_room(KITCHEN_KEY)
     (npc,) = crew_at(game, KITCHEN_KEY)
     bystander = game.station_crew[1]
     detonate(game, hot_bomb(fill), KITCHEN_KEY)
@@ -239,8 +244,7 @@ def test_a_small_or_medium_blast_in_a_room_starts_a_fire_and_hurts_everyone_ther
                                                f"which is at {100 - limb}%.")
 
 
-def test_a_large_blast_breaches_the_hull_and_kills_the_crew_in_the_room(monkeypatch):
-    first_limb(monkeypatch)
+def test_a_large_blast_breaches_the_hull_and_kills_the_crew_in_the_room():
     game = new_game()
     crew_at(game, KITCHEN_KEY, 2)
     victims = [npc for npc in game.station_crew if donut.location_key(npc["location"]) == KITCHEN_KEY]
@@ -253,11 +257,11 @@ def test_a_large_blast_breaches_the_hull_and_kills_the_crew_in_the_room(monkeypa
     assert game.player_data["damage"]["burn"] == 0
 
 
-def test_a_hidden_threat_killed_in_a_blast_is_over(monkeypatch):
+def test_a_hidden_threat_killed_in_a_blast_is_over():
     game = new_game(mode=ANTAGONIST)
     (host,) = crew_at(game, KITCHEN_KEY)
-    hidden = loose_threat("Traitor", crew_name=host["name"], name=f"{host['name']} the Traitor", revealed=False)
-    other = loose_threat("Traitor", crew_name="Somebody Else", revealed=False)
+    hidden = threat("Traitor", host["name"], acts=1)
+    other = threat("Traitor", "Somebody Else", acts=1)
     game.player_data["threats"] = [hidden, other]
     detonate(game, hot_bomb(), KITCHEN_KEY)
     assert (hidden["fate"], other["fate"]) == ("killed by a bomb before it was found out", None)
@@ -275,14 +279,14 @@ def test_a_blast_on_a_hallway_tile_sets_no_hazard_and_only_hits_who_is_on_that_t
 
 def test_a_room_without_hazards_still_hits_whoever_is_in_it(monkeypatch):
     first_limb(monkeypatch)
-    game = stand_in(new_game(), QUARTERS_KEY)
+    game = in_room(QUARTERS_KEY)
     detonate(game, hot_bomb(0.25), QUARTERS_KEY)
     assert game.ship_map[QUARTERS_KEY].get("hazard") is None
     assert game.player_data["damage"]["burn"] == PLAYER_HARM["Small"][0]
 
 
 def test_a_player_away_on_the_mining_planet_is_not_hit_by_a_blast_in_the_mining_bay():
-    game = stand_in(new_game(), donut.MINING_KEY)
+    game = in_room(donut.MINING_KEY)
     game.player_data["mining"]["expedition"] = {"haul": {}, "artifacts": 0}
     detonate(game, hot_bomb(), donut.MINING_KEY)
     assert not round_over(game.player_data) and game.player_data["damage"]["burn"] == 0
@@ -291,9 +295,9 @@ def test_a_player_away_on_the_mining_planet_is_not_hit_by_a_blast_in_the_mining_
 @pytest.mark.parametrize("fill, left", [(0.25, 0.75), (0.5, 0.5)])
 def test_a_revealed_antagonist_on_the_tile_loses_a_share_of_its_full_health(fill, left):
     game = new_game(mode=ANTAGONIST)
-    alien = loose_threat(location=spot(HALL))
-    elsewhere = loose_threat("Wizard", location=donut.location_from_key(KITCHEN_KEY))
-    hidden = loose_threat("Traitor", revealed=False, location=None)
+    alien = threat("Alien", acts=1, revealed=True, location=spot(HALL))
+    elsewhere = threat("Wizard", acts=1, revealed=True, location=donut.location_from_key(KITCHEN_KEY))
+    hidden = threat("Traitor", acts=1)
     game.player_data["threats"] = [alien, elsewhere, hidden]
     detonate(game, hot_bomb(fill), HALL)
     assert alien["hp"] == round(left * THREAT_TYPES["Alien"]["hp"]) and alien["fate"] is None
@@ -303,7 +307,7 @@ def test_a_revealed_antagonist_on_the_tile_loses_a_share_of_its_full_health(fill
 
 def test_a_large_blast_destroys_a_revealed_antagonist():
     game = new_game(mode=ANTAGONIST)
-    alien = loose_threat(location=spot(HALL))
+    alien = threat("Alien", acts=1, revealed=True, location=spot(HALL))
     game.player_data["threats"] = [alien]
     detonate(game, hot_bomb(), HALL)
     assert alien["fate"] == "destroyed by a bomb"
@@ -312,7 +316,7 @@ def test_a_large_blast_destroys_a_revealed_antagonist():
 
 
 def test_a_dud_vents_into_the_station_air_and_leaves_its_valve_and_empty_tanks():
-    game = stand_in(new_game(), KITCHEN_KEY)
+    game = in_room(KITCHEN_KEY)
     bomb = dud()
     plasma = gas_mix.total_moles(bomb["attributes"]["contents"][0])
     detonate(game, bomb, BAR_KEY)
@@ -325,10 +329,10 @@ def test_a_dud_vents_into_the_station_air_and_leaves_its_valve_and_empty_tanks()
 
 
 def test_a_hot_dud_scalds_whoever_holds_it_and_a_cold_one_does_not():
-    cold_game = stand_in(new_game(), BAR_KEY)
+    cold_game = in_room(BAR_KEY)
     detonate(cold_game, dud(), BAR_KEY)
     assert cold_game.player_data["damage"]["burn"] == 0
-    game = stand_in(new_game(), BAR_KEY)
+    game = in_room(BAR_KEY)
     hot = new_bomb([tank_mix("Plasma", 1, 500), tank_mix("Nitrogen", 1)])
     assert blast_of(hot)["size"] == "Dud" and blast_of(hot)["temp"] >= DUD_HOT_TEMP
     detonate(game, hot, BAR_KEY)
@@ -336,7 +340,7 @@ def test_a_hot_dud_scalds_whoever_holds_it_and_a_cold_one_does_not():
     assert messages(game)[-1] == ("Explosion", f"The blast burns you. Burn damage: {PLAYER_HARM['Dud'][0]}%.")
 
 
-def test_a_large_blast_in_your_hands_kills_you_outside_a_peaceful_round(monkeypatch):
+def test_a_large_blast_in_your_hands_kills_you_outside_a_peaceful_round():
     game = carrying_bomb(hot_bomb(), mode=ANTAGONIST)
     item_action(game, 0, "open_transfer_valve")
     choose(game, "Leave It")
@@ -364,8 +368,6 @@ def test_a_stale_choice_for_a_bomb_no_longer_carried_does_nothing():
     assert "Explosion" not in [title for title, _ in messages(game)]
 
 
-# --- The law ---------------------------------------------------------------------------------------------------
-
 def test_setting_off_a_bomb_with_no_revealed_threat_loose_is_a_crime_even_a_dud():
     game = carrying_bomb(dud())
     open_valve(game)
@@ -376,7 +378,8 @@ def test_setting_off_a_bomb_with_no_revealed_threat_loose_is_a_crime_even_a_dud(
 
 def test_with_a_revealed_threat_loose_a_bomb_is_no_crime_wherever_it_goes_off():
     game = carrying_bomb(dud(), mode=ANTAGONIST)
-    game.player_data["threats"] = [loose_threat(location=donut.location_from_key(KITCHEN_KEY))]
+    game.player_data["threats"] = [
+        threat("Alien", acts=1, revealed=True, location=donut.location_from_key(KITCHEN_KEY))]
     open_valve(game)
     assert not game.player_data["warrant"]
     assert messages(game)[-1][1].endswith("With a threat loose on the station, Security lets it pass.")
@@ -384,14 +387,12 @@ def test_with_a_revealed_threat_loose_a_bomb_is_no_crime_wherever_it_goes_off():
 
 def test_a_hidden_threat_does_not_make_a_bomb_lawful_and_a_bomb_someone_else_armed_is_not_yours():
     game = carrying_bomb(dud(), mode=ANTAGONIST)
-    game.player_data["threats"] = [loose_threat("Traitor", revealed=False)]
+    game.player_data["threats"] = [threat("Traitor", acts=1)]
     detonate(game, planted_bomb(game, "the Traitor"), BAR_KEY)
     assert not game.player_data["warrant"]
     open_valve(game)
     assert game.player_data["warrant"]
 
-
-# --- Timers and the floor -------------------------------------------------------------------------------------
 
 def test_a_timed_bomb_left_on_the_floor_goes_off_at_its_tile_when_its_time_is_up():
     game = stand_in(carrying_bomb(dud()), BAR_KEY)
@@ -403,7 +404,7 @@ def test_a_timed_bomb_left_on_the_floor_goes_off_at_its_tile_when_its_time_is_up
         **game.player_data["inventory"][0]["attributes"], "goes_off_at": 110, "armed_by": "Ada"}
     item_action(game, 0, "drop")
     at(game, 103)
-    assert game.view()["floor"] == [{"index": 0, "label": "Transfer Valve Bomb (ticking: 7 s)"}]
+    assert game.view()["floor"] == [{"index": 0, "item_id": BOMB_ID, "label": "Transfer Valve Bomb (ticking: 7 s)"}]
     game.player_data["location"] = donut.location_from_key(KITCHEN_KEY)
     tick_bombs(game)
     assert ids(game.player_data["floor"][BAR_KEY]) == [BOMB_ID]
@@ -411,6 +412,62 @@ def test_a_timed_bomb_left_on_the_floor_goes_off_at_its_tile_when_its_time_is_up
     tick_bombs(game)
     assert ids(game.player_data["floor"][BAR_KEY]) == [TRANSFER_VALVE_ID, GAS_TANK_ID, GAS_TANK_ID]
     assert messages(game)[-1][1].startswith("A transfer valve bomb fizzles in the Bar")
+
+
+def test_an_armed_bomb_in_the_quarters_locker_goes_off_there_when_its_time_is_up():
+    game = stand_in(carrying_bomb(dud()), QUARTERS_KEY)
+    item_action(game, 0, "set_timer")
+    choose(game, "10 seconds")
+    game.open_panel("storage_locker")
+    game.perform("panel.store", {"index": 0})
+    assert ids(game.player_data["locker_inventory"])[-1] == BOMB_ID
+    at(game, 10, tick_bombs)
+    assert BOMB_ID not in ids(game.player_data["locker_inventory"])
+    assert ids(game.player_data["floor"][QUARTERS_KEY]) == [TRANSFER_VALVE_ID, GAS_TANK_ID, GAS_TANK_ID]
+    assert messages(game)[-1][1].startswith("A transfer valve bomb fizzles in the Quarters")
+
+
+def test_a_bomb_left_in_departures_misses_everyone_who_left_on_the_shuttle():
+    game = board_shuttle(station())
+    (chef,) = seated(game, "Chef")
+    leaves_at = game.player_data["round"]["shuttle"]["until"]
+    bomb = hot_bomb()
+    bomb["attributes"]["goes_off_at"] = leaves_at + 20
+    game.player_data["floor"][DEPARTURES_KEY] = [bomb]
+    at(game, leaves_at, tick_round)
+    at(game, leaves_at + 20, tick_bombs)
+    assert messages(game)[-1][1].startswith("A transfer valve bomb goes off in the Departures")
+    assert (round_over(game.player_data), game.player_data["damage"]["burn"], chef in game.station_crew) == (
+        False, 0, True)
+
+
+def on_a_planet(bomb):
+    """A player down on Kessar IV with bomb in their inventory."""
+    game = stand_in(carrying_bomb(bomb), donut.MINING_KEY)
+    game.player_data["mining"]["expedition"] = {"planet": 0, "haul": {}, "vein": None, "artifacts": 0, "log": []}
+    return game
+
+
+def test_a_bomb_carried_down_to_a_planet_goes_off_there_and_not_in_the_mining_bay(monkeypatch):
+    first_limb(monkeypatch)
+    game = on_a_planet(hot_bomb(0.5))
+    (miner,) = crew_at(game, donut.MINING_KEY)
+    game.player_data["inventory"][0]["attributes"]["goes_off_at"] = 10
+    at(game, 10, tick_bombs)
+    burn, limb = PLAYER_HARM["Medium"]
+    assert messages(game)[0][1].startswith("A transfer valve bomb goes off on Kessar IV: a Medium blast at ")
+    assert (game.player_data["damage"]["burn"], game.player_data["limbs"]["head"]) == (burn, 100 - limb)
+    assert (game.ship_map[donut.MINING_KEY].get("hazard"), miner["damage"]["burn"], miner["limbs"]["head"]) == (
+        None, 0, 100)
+
+
+def test_a_dud_opened_on_a_planet_does_not_vent_into_the_station_air():
+    game = on_a_planet(dud())
+    air = gas_mix.total_moles(game.player_data["atmos"]["air"])
+    open_valve(game)
+    assert gas_mix.total_moles(game.player_data["atmos"]["air"]) == air
+    assert messages(game)[-1][1].startswith("A transfer valve bomb fizzles on Kessar IV: a Dud at ")
+    assert "Its gas hisses out." in messages(game)[-1][1]
 
 
 def test_a_bomb_disarmed_before_its_time_never_goes_off():
@@ -428,8 +485,8 @@ def test_a_bomb_disarmed_before_its_time_never_goes_off():
     assert game.view()["floor"][0]["label"] == "Transfer Valve Bomb"
 
 
-def test_an_armed_bomb_picked_up_off_the_floor_goes_off_where_its_carrier_stands(monkeypatch):
-    game = stand_in(new_game(), KITCHEN_KEY)
+def test_an_armed_bomb_picked_up_off_the_floor_goes_off_where_its_carrier_stands():
+    game = in_room(KITCHEN_KEY)
     game.player_data["floor"][BAR_KEY] = [planted_bomb(game, "the Traitor")]
     game.player_data["location"] = donut.location_from_key(BAR_KEY)
     game.perform("game.pick_up", {"index": 0})
@@ -449,7 +506,7 @@ def test_a_timer_choice_that_is_not_on_the_dial_or_for_a_bomb_no_longer_carried_
 
 
 def test_the_teleporter_can_deliver_an_armed_bomb_to_any_tile():
-    game = stand_in(new_game("Science", "Scientist", post=RESEARCH_KEY), RESEARCH_KEY)
+    game = in_room(RESEARCH_KEY, "Science", "Scientist", post_key=RESEARCH_KEY)
     game.player_data["research"]["tele"] = {"x": {"m": 1, "c": 0}, "y": {"m": 1, "c": 0}}
     add_to_inventory(game.player_data, hot_bomb(0.5))
     item_action(game, 0, "set_timer")
@@ -464,12 +521,9 @@ def test_the_teleporter_can_deliver_an_armed_bomb_to_any_tile():
     assert game.player_data["damage"]["burn"] == 0
 
 
-# --- The Traitor's bomb ------------------------------------------------------------------------------------------
-
 def test_the_traitor_plants_a_ticking_medium_bomb_in_a_room_and_the_station_is_told(monkeypatch):
     game = new_game(mode=ANTAGONIST)
-    traitor = loose_threat("Traitor", crew_name=game.station_crew[0]["name"], revealed=False, acts=0, next_act_at=0,
-                     reveal_after=3, objective={"kind": "sabotage", "target": None, "progress": 0}, hurt=[])
+    traitor = threat("Traitor", game.station_crew[0]["name"], reveal_after=3)
     game.player_data["threats"] = [traitor]
     fix_random(monkeypatch, antagonists, bombs, pick=lambda options: next(
         (pick for pick in ("bomb", KITCHEN_KEY) if pick in options), options[0]))
@@ -479,20 +533,16 @@ def test_the_traitor_plants_a_ticking_medium_bomb_in_a_room_and_the_station_is_t
     assert game.player_data["incidents"][-1]["what"] == "A device has been found ticking in the Kitchen."
     assert ("Station Incident", "A device has been found ticking in the Kitchen.") in messages(game)
     assert traitor["objective"]["progress"] == 1
-    assert "bomb" in THREAT_TYPES["Traitor"]["acts"]
 
 
-# --- The test range ----------------------------------------------------------------------------------------------
-
-def on_range(*bombs_carried, **kwargs):
-    game = stand_in(new_game("Science", "Scientist", post=ATMOSPHERICS_KEY, **kwargs), ATMOSPHERICS_KEY)
+def on_range(*bombs_carried):
+    game = at_atmospherics_station("test_range")
     for bomb in bombs_carried:
         add_to_inventory(game.player_data, bomb)
-    return open_station(game, "atmospherics_station", "show_test_range")
+    return game
 
 
 def run_test(game, index=0):
-    """Select the carried bomb at index on the open test range and run it."""
     game.perform("panel.select_bomb", {"index": index})
     game.perform("panel.run_test", {})
 
@@ -543,8 +593,14 @@ def test_the_range_log_keeps_the_last_few_tests():
 
 def test_a_scientist_in_atmospherics_is_asked_for_a_bomb_test_and_the_range_finishes_it(monkeypatch):
     game = on_range(hot_bomb(0.25), hot_bomb(0.5))
-    picks = iter([random_events._bomb_test_event, "Medium"])
-    fix_random(monkeypatch, random_events, pick=lambda options: next(picks))
+
+    def pick(options):
+        if "Medium" in options:
+            return "Medium"
+        return next((option for option in options if isinstance(option, dict) and option["title"] == "Bomb Test"),
+                    options[0])
+
+    fix_random(monkeypatch, job_events, pick=pick)
     event = build_job_event(game)
     assert (event["title"], event["desc"]) == (
         "Bomb Test", "Central Command wants a Medium blast tested on the Atmospherics test range. Build a transfer "
@@ -563,8 +619,6 @@ def test_a_scientist_in_atmospherics_is_asked_for_a_bomb_test_and_the_range_fini
     assert ("Duty Done", "Central Command has its Medium test and pays you 200 credits.") in messages(game)
 
 
-# --- The pages ---------------------------------------------------------------------------------------------------
-
 def test_the_panels_render(app):
     game = assembly(tank_mix("Plasma", 1, 500), tank_mix("Oxygen", 1))
     add_to_inventory(game.player_data, hot_bomb())
@@ -576,10 +630,12 @@ def test_the_panels_render(app):
         game.perform("panel.select_bomb", {"index": 3})
         html = render_template("panels/bomb_range.html", p=ctx(game))
         assert "Run Test" in html and "Small: 100 credits" in html and "No tests run yet." in html
-        empty = render_template("panels/transfer_valve.html", p={"tanks": [], "picked": [], "has_valve": False,
-                                                                  "can_assemble": False, "bombs": [],
-                                                                  "feedback": None})
-        assert "You carry no Gas Tank." in empty and "You carry no Tank Transfer Valve." in empty
+        bomb_only = new_game()
+        add_to_inventory(bomb_only.player_data, dud())
+        html = render_template("panels/transfer_valve.html", p=ctx(reopen(bomb_only, "transfer_valve")))
+        assert "You carry no Gas Tank." in html and "You carry no Tank Transfer Valve." in html
+        html = render_template("panels/transfer_valve.html", p=ctx(assembly()))
+        assert '<p class="list-empty">None.</p>' in html
 
 
 def test_floor_label_leaves_other_items_alone():

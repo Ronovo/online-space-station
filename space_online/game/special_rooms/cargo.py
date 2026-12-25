@@ -9,15 +9,23 @@ import uuid
 
 from space_online.game.helper_methods.artifacts import EXPORT_VALUE, is_usable_artifact
 from space_online.game.helper_methods.atmos import CANISTER_SLOTS, move_canister, new_canister
-from space_online.game.helper_methods.errands import duty_by_id, finish_duty, open_duties, with_article
+from space_online.game.helper_methods.credits import can_afford, pay_credits, take_credits
+from space_online.game.helper_methods.errands import duty_by_id, finish_duty, open_duties
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
+from space_online.game.helper_methods.item_actions import item_scanner
 from space_online.game.helper_methods.jail import set_warrant
 from space_online.game.helper_methods.npc_movement import player_holds_post, post_holder
 from space_online.game.helper_methods.stores import add_to_stores, store_of
 from space_online.game.helper_methods.ui_panels import current_feedback, panel_action, register_panel, set_feedback
+from space_online.game.helper_methods.wording import with_article
 from space_online.game.maps.donut import CARGO_KEY, ROOMS
 from space_online.game.objects.food import MUTANT_OF, MUTANT_PRODUCE
-from space_online.game.objects.items import add_to_inventory, get_item_definition, item_quantity, item_scanner
+from space_online.game.objects.items import (
+    add_to_inventory,
+    get_item_definition,
+    item_name,
+    item_quantity,
+)
 from space_online.game.objects.mining_items import ORE_VALUES
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
@@ -78,7 +86,7 @@ def export_value(item):
     return EXPORT_VALUES.get(item.get("id"), 0)
 
 
-@item_scanner("Quartermaster")
+@item_scanner(QUARTERMASTER)
 def price_reading(item):
     """What Central Command sells an item for, what the counter charges, and what the export counter pays."""
     prices = []
@@ -102,7 +110,7 @@ def exports_carried(player_data):
     return counts
 
 
-def sell_exports(game, name=None):
+def sell_at_export_counter(game, name=None):
     """Sell what the player carries that the export counter takes: everything, or only the items called name. Ore
     goes up to the station stores."""
     player_data = game.player_data
@@ -117,14 +125,21 @@ def sell_exports(game, name=None):
             add_to_stores(player_data, item["id"], item_quantity(item))
     player_data["inventory"][:] = [item for item in player_data["inventory"]
                                    if not any(item is gone for gone in sold)]
-    player_data["credits"] += total
+    pay_credits(player_data, total)
     game.alert("Export Counter", f"You sell {listed} for {total} credits.",
                note=f"Sold {listed} at the export counter for {total} credits.")
 
 
 def goods_name(item):
     """What Central Command calls a supply, by item id, or a canister of gas, by gas."""
-    return f"Canister of {item}" if item in CANISTER_PRICES else get_item_definition(item)["name"]
+    return f"Canister of {item}" if item in CANISTER_PRICES else item_name(item)
+
+
+def goods_with_article(item):
+    """'a Pickaxe', 'some Basic Tools', 'a Canister of Plasma': goods_name after its article."""
+    name = goods_name(item)
+    plural = item not in CANISTER_PRICES and get_item_definition(item).get("plural")
+    return f"some {name}" if plural else with_article(name)
 
 
 def _goods(prices):
@@ -135,7 +150,7 @@ def place_order(game, item, price, request_id=None):
     """Charge the player price and order item from Central Command. A canister of dangerous gas goes on record."""
     player_data = game.player_data
     cargo = player_data["cargo"]
-    player_data["credits"] -= price
+    take_credits(player_data, price)
     order = {"item": item, "arrives_at": get_elapsed_seconds(player_data) + CARGO_DELIVERY_SECONDS}
     if request_id:
         order["request"] = request_id
@@ -144,7 +159,7 @@ def place_order(game, item, price, request_id=None):
         order["number"] = CANISTER_SLOTS + cargo["gas_orders"]
         _record_gas_order(game, item)
     cargo["orders"].append(order)
-    game.add_note(f"Ordered {with_article(goods_name(item))} from Central Command for {price} credits.")
+    game.add_note(f"Ordered {goods_with_article(item)} from Central Command for {price} credits.")
 
 
 def _record_gas_order(game, gas):
@@ -183,8 +198,8 @@ def _answer_requests(game):
     if not due or quartermaster_absence(game):
         return
     for request in due:
-        name, price = with_article(goods_name(request["item"])), request["price"]
-        if player_data["credits"] < price:
+        name, price = goods_with_article(request["item"]), request["price"]
+        if not can_afford(player_data, price):
             request.update(status="denied", reason=f"you can't pay the {price} credits it costs")
             message = f"The Quartermaster denied your request for {name}: {request['reason']}."
         else:
@@ -236,8 +251,6 @@ def _send_canisters(game):
 
 
 def tick_cargo(game):
-    """Let the Quartermaster answer the crew's requests, dock every order whose supply pod has arrived, and send
-    docked canisters on to Atmospherics."""
     _answer_requests(game)
     _dock_orders(game)
     _send_canisters(game)
@@ -252,7 +265,7 @@ class Cargo(SpecialRoomBase):
     )
     DOOR_KEY = CARGO_KEY
     STATION_ENTRIES = ({"label": "Enter Cargo Station", "mode": "cargo_station"},)
-    CONTACT_POSTS = {"Quartermaster": DOOR_KEY}
+    CONTACT_POSTS = {QUARTERMASTER: DOOR_KEY}
 
     @property
     def cargo(self):
@@ -268,51 +281,39 @@ class Cargo(SpecialRoomBase):
             absent_flavor=QUARTERMASTER_AWAY,
         )
         if not player_holds_post(self.player_data, QUARTERMASTER):
-            pickups = self.cargo["pickups"]
             widgets.append(button("Order Console", "room.show_order_request"))
-            if pickups:
-                widgets.append(button(f"Collect Your Order ({len(pickups)})", "room.collect_order"))
-        widgets += self.back_to_station_menu()
+        pickups = self.cargo["pickups"]
+        if pickups:
+            widgets.append(button(f"Collect Your Order ({len(pickups)})", "room.collect_order"))
         if available_npc(self.game, QUARTERMASTER, self.DOOR_KEY):
             widgets += self.export_counter()
         return widgets
 
     def export_counter(self):
-        """A sell button for each kind of thing carried that the counter takes, then Sell All. It comes last in the
-        menu because its length changes with what is carried."""
+        """A sell button for each kind of thing carried that the counter takes, then Sell All."""
         carried = exports_carried(self.player_data)
         if not carried:
             return [text_line("Export Counter", style="title"), text_line(NOTHING_TO_EXPORT, style="italic")]
         return [text_line("Export Counter", style="title"),
-                *(button(f"Sell {count} {name}", "room.sell_export", name=name) for name, count in carried.items()),
+                *(button(f"Sell {count} {name}", "room.sell_exports", name=name) for name, count in carried.items()),
                 button("Sell All", "room.sell_exports")]
 
-    def mode_buttons(self, mode):
-        if mode != "cargo_station" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         return [
             text_line("Cargo Station", style="title"),
             text_line(f"Orders on the way: {len(self.cargo['orders'])}", style="italic"),
             button("Order Supplies", "room.show_orders"),
             button(f"Collect Deliveries ({len(self.cargo['arrived'])})", "room.collect_deliveries"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
             *self.export_counter(),
         ]
 
-    @room_action
+    @room_action(npc=QUARTERMASTER)
     def buy_supplies(self):
-        if available_npc(self.game, QUARTERMASTER, self.DOOR_KEY):
-            self.game.open_panel("supply_counter")
+        self.game.open_panel("supply_counter")
 
-    @room_action
-    def sell_exports(self):
-        if available_npc(self.game, QUARTERMASTER, self.DOOR_KEY) or self.station_allowed("cargo_station"):
-            sell_exports(self.game)
-
-    @room_action
-    def sell_export(self, name):
-        if available_npc(self.game, QUARTERMASTER, self.DOOR_KEY) or self.station_allowed("cargo_station"):
-            sell_exports(self.game, name)
+    @room_action(station="cargo_station", npc=QUARTERMASTER)
+    def sell_exports(self, name=None):
+        sell_at_export_counter(self.game, name)
 
     @room_action(station="cargo_station")
     def show_orders(self):
@@ -329,7 +330,7 @@ class Cargo(SpecialRoomBase):
         if not items:
             self.game.alert("Cargo Bay", "Nothing has docked yet.")
             return
-        names = ", ".join(get_item_definition(item_id)["name"] for item_id in items)
+        names = ", ".join(item_name(item_id) for item_id in items)
         for item_id in items:
             add_to_inventory(self.player_data, get_item_definition(item_id))
         self.cargo[key] = []
@@ -375,9 +376,9 @@ def cargo_orders_panel(game, state):
 
 def _order(game, state, item):
     """Order item at the Quartermaster's price. Returns whether it was ordered."""
-    name, price = with_article(goods_name(item)), QUARTERMASTER_PRICES[item]
-    if game.player_data["credits"] < price:
-        set_feedback(state, f"You don't have the {price} credits {name} costs.", "orange")
+    name, price = goods_with_article(item), QUARTERMASTER_PRICES[item]
+    if not can_afford(game.player_data, price):
+        set_feedback(state, f"You don't have the {price} credits {name} costs.", "warn")
         return False
     place_order(game, item, price)
     set_feedback(state, f"Ordered {name}. Its supply pod docks in {format_elapsed(CARGO_DELIVERY_SECONDS)}.")
@@ -455,10 +456,9 @@ def request_supply(game, state, args):
     player_data["cargo"]["requests"].append({
         "id": uuid.uuid4().hex[:12],
         "item": item,
-        "requester": player_data["name"],
         "price": price,
         "decide_at": get_elapsed_seconds(player_data) + random.randint(*REQUEST_DECISION_SECONDS_RANGE),
         "status": "waiting",
     })
-    set_feedback(state, f"Requested {with_article(goods_name(item))} for {price} credits. The Quartermaster answers "
+    set_feedback(state, f"Requested {goods_with_article(item)} for {price} credits. The Quartermaster answers "
                         "on your PDA.")

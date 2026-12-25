@@ -8,7 +8,6 @@ junction, and the Science Hall off the east side, with doors to Atmospherics, Ch
 from collections import deque
 from typing import NamedTuple
 
-# --- Special room coordinate keys ---
 QUARTERS_KEY = "-1,0"
 BRIDGE_KEY = "6,0"
 MEDBAY_KEY = "0,6"
@@ -24,9 +23,6 @@ RESEARCH_KEY = "2,6"
 DEPARTURES_KEY = "1,-1"
 ATMOSPHERICS_KEY = "4,6"
 
-# Where a new game (or a player who somehow loses their location) starts.
-QUARTERS_LOCATION = {"x": -1, "y": 0}
-
 
 # Map keys are "x,y" strings; locations are {"x", "y"} dicts; tiles are (x, y) tuples.
 def tile_key(x, y):
@@ -34,7 +30,7 @@ def tile_key(x, y):
 
 
 def location_key(location):
-    return tile_key(location.get("x"), location.get("y"))
+    return tile_key(location["x"], location["y"])
 
 
 def location_from_key(key):
@@ -50,7 +46,6 @@ def location_from_tile(tile):
 DIRECTION_STEPS = {"north": (1, 0), "south": (-1, 0), "east": (0, 1), "west": (0, -1)}
 DIRECTION_GRID = {"north": (0, 1), "south": (2, 1), "east": (1, 2), "west": (1, 0)}
 
-# --- Ship map: every tile's name/description/lock state ---
 SHIP_MAP = {
     QUARTERS_KEY: {"name": "Quarters", "desc": "Your personal quarters on the station."},
     "0,0": {"name": "Hallway Junction", "desc": "A junction in the hallway. Your quarters are nearby."},
@@ -84,7 +79,7 @@ SHIP_MAP = {
 class Room(NamedTuple):
     """One special room.
 
-    room      the short name its room class is registered under
+    room      the short name the text map prints
     name      what the room is called on doors, maps and in messages
     hallway   the hallway tile in front of its door
     button    (row, col) of its door button on that tile's nav grid, a cell whose direction is closed there
@@ -127,8 +122,6 @@ SHIP_MAP.update({key: {"name": room.name, "locked": False, "hazard": None}
                  for key, room in ROOMS.items() if key != QUARTERS_KEY})
 
 LOCKABLE_ROOM_KEYS = tuple(key for key in ROOMS if key != QUARTERS_KEY)
-SPECIAL_ROOM_TILES = {key: room.room for key, room in ROOMS.items()}
-SPECIAL_ROOM_HALLWAY = {key: room.hallway for key, room in ROOMS.items()}
 
 
 def step_toward(start, target):
@@ -152,12 +145,11 @@ def hallway_neighbors(x, y):
     neighbors = {}
     for direction, (dx, dy) in DIRECTION_STEPS.items():
         key = tile_key(x + dx, y + dy)
-        if key in SHIP_MAP and key not in SPECIAL_ROOM_TILES:
+        if key in SHIP_MAP and key not in ROOMS:
             neighbors[direction] = (x + dx, y + dy)
     return neighbors
 
 
-# --- Text map rendering ---
 _CELL_WIDTH = 12
 
 
@@ -189,8 +181,7 @@ def render_map_text():
             if key not in SHIP_MAP:
                 cell = ""
             else:
-                room_name = SPECIAL_ROOM_TILES.get(key)
-                cell = room_name if room_name else "-" * _CELL_WIDTH
+                cell = ROOMS[key].room if key in ROOMS else "-" * _CELL_WIDTH
             row_cells.append(cell.center(_CELL_WIDTH))
         lines.append("".join(row_cells).rstrip())
 

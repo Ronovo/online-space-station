@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import crew, fix_random, hurt_badly, new_game, reports
+from helpers import crew, fix_random, hurt_badly, new_game, prefer, reports
 from space_online.game.character_methods import character_creation
 from space_online.game.character_methods.character_creation import EXTRA_CREW_RANGE, UNIQUE_JOBS
 from space_online.game.helper_methods import jail, npc_movement
@@ -22,6 +22,7 @@ from space_online.game.helper_methods.npc_movement import (
     post_holder,
     reassign_npc_post,
     recall_from_shuttle,
+    send_for_a_walk,
     send_to_shuttle,
     step_crew,
 )
@@ -49,8 +50,8 @@ def test_the_science_hall_is_one_tile_with_a_lab_door_on_three_sides():
     assert "3,8" not in SHIP_MAP and (CHEMISTRY_KEY, RESEARCH_KEY) == ("3,7", "2,6")
 
 
-def dice(monkeypatch, roll, **fixed):
-    fix_random(monkeypatch, npc_movement, jail, roll=roll, **fixed)
+def rolls(monkeypatch, **fixed):
+    fix_random(monkeypatch, npc_movement, jail, **fixed)
 
 
 def only(game, *movers):
@@ -70,7 +71,7 @@ def alone(job):
 
 def test_idle_crew_make_for_the_shuttle_at_the_call_and_working_crew_once_it_docks(monkeypatch):
     game = new_game()
-    dice(monkeypatch, roll=STAY_BEHIND_CHANCE)
+    rolls(monkeypatch, roll=STAY_BEHIND_CHANCE)
     chef, assistant = crew(game, "Chef"), crew(game, "Staff Assistant")
     send_to_shuttle(game.station_crew, idle_only=True)
     assert (chef["npc_goal"], chef["on_duty"], assistant["npc_goal"]) == (None, True, "board")
@@ -86,9 +87,9 @@ def test_idle_crew_make_for_the_shuttle_at_the_call_and_working_crew_once_it_doc
 
 def test_now_and_then_someone_misses_the_shuttle_call_and_is_not_asked_again(monkeypatch):
     game = new_game()
-    dice(monkeypatch, roll=0.0)
+    rolls(monkeypatch, roll=0.0)
     send_to_shuttle(game.station_crew, idle_only=False)
-    dice(monkeypatch, roll=0.99)
+    rolls(monkeypatch, roll=0.99)
     send_to_shuttle(game.station_crew, idle_only=False)
     assert all(npc["stays_behind"] and npc["npc_goal"] != "board" for npc in game.station_crew)
     assert crew(game, "Chef")["on_duty"]
@@ -96,7 +97,7 @@ def test_now_and_then_someone_misses_the_shuttle_call_and_is_not_asked_again(mon
 
 def test_crew_who_are_jailed_or_badly_hurt_do_not_walk_to_the_shuttle(monkeypatch):
     game = new_game()
-    dice(monkeypatch, roll=0.99)
+    rolls(monkeypatch, roll=0.99)
     chef, doctor = crew(game, "Chef"), hurt_badly(crew(game, "Doctor"))
     chef["in_jail"] = True
     send_to_shuttle(game.station_crew, idle_only=False)
@@ -105,7 +106,7 @@ def test_crew_who_are_jailed_or_badly_hurt_do_not_walk_to_the_shuttle(monkeypatc
 
 def test_a_recall_sends_the_crew_back_to_what_they_were_doing(monkeypatch):
     game = new_game()
-    dice(monkeypatch, roll=0.99)
+    rolls(monkeypatch, roll=0.99)
     chef, assistant, miner = crew(game, "Chef"), crew(game, "Staff Assistant"), crew(game, "Miner")
     miner["stays_behind"] = True
     send_to_shuttle(game.station_crew, idle_only=False)
@@ -159,7 +160,7 @@ def test_finding_crew_by_job():
 
 def test_a_scientist_is_posted_to_one_lab_and_npc_scientists_hold_the_others():
     for post in JOB_POSTS["Scientist"]:
-        game = new_game("Science", "Scientist", post=post)
+        game = new_game("Science", "Scientist", post_key=post)
         assert game.player_data["post_key"] == post
         assert [(line["title"], line["text"]) for line in game.player_data["log"]] == [
             ("Your Post", f"You are posted to the {ROOMS[post].name} this shift.")]
@@ -208,7 +209,7 @@ def test_each_holder_of_a_job_with_two_rooms_returns_to_their_own(monkeypatch):
     for scientist in scientists:
         scientist.update(on_duty=False, location={"x": 0, "y": 1}, npc_goal="return_to_post")
     only(game, *scientists)
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     for _ in range(40):
         step_crew(game)
     assert [(npc["on_duty"], npc["location"]) for npc in scientists] == [
@@ -216,7 +217,7 @@ def test_each_holder_of_a_job_with_two_rooms_returns_to_their_own(monkeypatch):
 
 
 def test_the_player_holds_their_own_post_and_every_post_of_a_job_with_one():
-    scientist = new_game("Science", "Scientist", post=RESEARCH_KEY).player_data
+    scientist = new_game("Science", "Scientist", post_key=RESEARCH_KEY).player_data
     assert (player_holds_post(scientist, "Scientist", RESEARCH_KEY), player_holds_post(scientist, "Scientist"),
             player_holds_post(scientist, "Scientist", CHEMISTRY_KEY), player_holds_post(scientist, "Doctor")) == (
         True, True, False, False)
@@ -228,7 +229,7 @@ def test_the_player_holds_their_own_post_and_every_post_of_a_job_with_one():
 
 
 def test_a_new_post_is_the_first_one_nobody_holds():
-    game = new_game("Science", "Scientist", post=CHEMISTRY_KEY)
+    game = new_game("Science", "Scientist", post_key=CHEMISTRY_KEY)
     assert open_post(game.player_data, game.station_crew, "Scientist") == CHEMISTRY_KEY
     game.station_crew.remove(post_holder(game.station_crew, "Scientist", RESEARCH_KEY))
     assert open_post(game.player_data, game.station_crew, "Scientist") == RESEARCH_KEY
@@ -237,14 +238,14 @@ def test_a_new_post_is_the_first_one_nobody_holds():
 
 def test_crew_stay_at_their_post_most_of_the_time(monkeypatch):
     game = new_game()
-    dice(monkeypatch, npc_movement.ERRAND_CHANCE + npc_movement.PATROL_STROLL_CHANCE)
+    rolls(monkeypatch, roll=npc_movement.ERRAND_CHANCE + npc_movement.PATROL_STROLL_CHANCE)
     step_crew(game)
     assert all(npc["on_duty"] for npc in game.station_crew if is_posted(npc))
 
 
 def test_a_posted_crew_member_sometimes_runs_an_errand_to_another_room_and_comes_straight_back(monkeypatch):
     game, doctor = alone("Doctor")
-    dice(monkeypatch, 0.0, pick=lambda rooms: BAR_KEY)
+    rolls(monkeypatch, roll=0.0, pick=lambda rooms: BAR_KEY)
     step_crew(game)
     assert (doctor["on_duty"], doctor["location"], doctor["npc_goal"], doctor["npc_goal_room_key"]) == (
         False, {"x": 0, "y": 5}, "visit_room", BAR_KEY)
@@ -266,17 +267,17 @@ def test_a_posted_crew_member_sometimes_runs_an_errand_to_another_room_and_comes
 ])
 def test_now_and_then_crew_just_leave_for_a_walk_and_patrols_do_it_more(monkeypatch, job, roll, leaves):
     game, member = alone(job)
-    dice(monkeypatch, roll)
+    rolls(monkeypatch, roll=roll)
     step_crew(game)
     assert (member["on_duty"], member["npc_goal"]) == ((False, "wander") if leaves else (True, None))
 
 
 def test_a_walk_lasts_a_while_and_then_ends_back_at_the_post(monkeypatch):
     game, doctor = alone("Doctor")
-    dice(monkeypatch, npc_movement.ERRAND_CHANCE)
+    rolls(monkeypatch, roll=npc_movement.ERRAND_CHANCE)
     step_crew(game)
     assert doctor["stroll_remaining"] == STROLL_STEPS
-    dice(monkeypatch, 0.99, pick=lambda options: sorted(options)[0])
+    rolls(monkeypatch, roll=0.99, pick=lambda options: sorted(options)[0])
     for _ in range(STROLL_STEPS):
         step_crew(game)
         assert not doctor["on_duty"] and hallway_neighbors(doctor["location"]["x"], doctor["location"]["y"])
@@ -289,9 +290,9 @@ def test_calling_crew_back_to_their_post(monkeypatch):
     doctor = crew(new_game(), "Doctor")
     assert call_npc(doctor) == (True, f"{doctor['name']} is already at their post.")
     doctor.update(on_duty=False, location={"x": 2, "y": 5}, npc_goal="wander", stroll_remaining=9)
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     assert call_npc(doctor) == (False, f"{doctor['name']} doesn't answer. Maybe try calling again later.")
-    dice(monkeypatch, 0.0)
+    rolls(monkeypatch, roll=0.0)
     assert call_npc(doctor) == (True, f"{doctor['name']} answers the call and heads back to their post.")
     assert (doctor["on_duty"], doctor["location"], doctor["npc_goal"], doctor["stroll_remaining"]) == (
         True, location_from_key(MEDBAY_KEY), None, 0)
@@ -300,7 +301,7 @@ def test_calling_crew_back_to_their_post(monkeypatch):
 def test_sleeping_crew_never_answer_a_call(monkeypatch):
     doctor = crew(new_game(), "Doctor")
     doctor.update(on_duty=False, asleep=True)
-    dice(monkeypatch, 0.0)
+    rolls(monkeypatch, roll=0.0)
     assert call_npc(doctor) == (False, f"{doctor['name']} doesn't answer. Maybe try calling again later.")
     assert not doctor["on_duty"]
 
@@ -309,31 +310,31 @@ def test_a_new_job_moves_crew_to_its_post_or_sets_them_wandering(monkeypatch):
     game = new_game()
     assistant = crew(game, "Staff Assistant")
     assistant.update(job="Doctor", roams=True)
-    reassign_npc_post(game, assistant, "Doctor")
+    reassign_npc_post(game, assistant)
     assert (assistant["on_duty"], assistant["location"], is_posted(assistant), assistant["post_key"]) == (
         True, location_from_key(MEDBAY_KEY), True, MEDBAY_KEY)
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     assistant["job"] = "Staff Assistant"
-    reassign_npc_post(game, assistant, "Staff Assistant")
+    reassign_npc_post(game, assistant)
     assert ("on_duty" in assistant, assistant["post_key"]) == (False, None)
     assert assistant["npc_goal"] == "wander"
 
 
 def test_a_new_scientist_goes_to_the_lab_nobody_holds():
-    game = new_game("Science", "Scientist", post=CHEMISTRY_KEY)
+    game = new_game("Science", "Scientist", post_key=CHEMISTRY_KEY)
     researcher = post_holder(game.station_crew, "Scientist", RESEARCH_KEY)
     researcher["job"] = "Staff Assistant"
-    reassign_npc_post(game, researcher, "Staff Assistant")
+    reassign_npc_post(game, researcher)
     assistant = crew(game, "Staff Assistant")
     assistant["job"] = "Scientist"
-    reassign_npc_post(game, assistant, "Scientist")
+    reassign_npc_post(game, assistant)
     assert (assistant["post_key"], assistant["location"]) == (RESEARCH_KEY, location_from_key(RESEARCH_KEY))
 
 
 def test_roamers_take_one_step_along_the_hallway(monkeypatch):
     game, assistant = alone("Staff Assistant")
     assistant.update(location={"x": 0, "y": 1}, npc_goal="wander")
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     step_crew(game)
     assert (assistant["location"]["x"], assistant["location"]["y"]) in hallway_neighbors(0, 1).values()
 
@@ -343,25 +344,16 @@ def test_an_extra_in_a_posted_job_roams_like_a_staff_assistant(monkeypatch):
     extra = crew(game, "Staff Assistant")
     extra.update(job="Engineer", roams=True, location={"x": 0, "y": 1})
     only(game, extra)
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     step_crew(game)
     assert (extra["location"]["x"], extra["location"]["y"]) in hallway_neighbors(0, 1).values()
     assert "on_duty" not in extra
 
 
-def test_a_roamer_off_the_hallway_is_put_back_on_it(monkeypatch):
-    game, assistant = alone("Staff Assistant")
-    assistant.update(location={"x": 40, "y": 40}, npc_goal="wander")
-    dice(monkeypatch, 0.99)
-    step_crew(game)
-    location = assistant["location"]
-    assert hallway_neighbors(location["x"], location["y"])
-
-
 def test_a_roamer_drops_into_a_room_and_forgets_the_goal_after_the_visit(monkeypatch):
     game, assistant = alone("Staff Assistant")
     assistant.update(location={"x": 0, "y": 3}, npc_goal=None)
-    dice(monkeypatch, 0.0, pick=lambda rooms: BAR_KEY)
+    rolls(monkeypatch, roll=0.0, pick=lambda rooms: BAR_KEY)
     step_crew(game)
     assert (assistant["location"], assistant["room_visit_remaining"]) == (location_from_key(BAR_KEY), ROOM_VISIT_TICKS)
     for _ in range(ROOM_VISIT_TICKS):
@@ -392,28 +384,13 @@ def test_crew_heading_somewhere_step_out_of_the_room_they_are_in_first():
     assert guard["location"] == {"x": 0, "y": 4}
 
 
-def test_crew_heading_somewhere_from_off_the_map_rejoin_the_hallway(monkeypatch):
-    game, guard = alone("Security Guard")
-    guard.update(on_duty=False, location={"x": 40, "y": 40}, npc_goal="return_to_post")
-    dice(monkeypatch, 0.99, pick=lambda options: options[-1])
-    step_crew(game)
-    assert hallway_neighbors(guard["location"]["x"], guard["location"]["y"])
-
-
-@pytest.mark.parametrize("room_key", [None, "9,9"])
-def test_a_visit_without_a_room_to_go_to_turns_into_wandering(room_key):
-    game, assistant = alone("Staff Assistant")
-    assistant.update(location={"x": 0, "y": 1}, npc_goal="visit_room", npc_goal_room_key=room_key)
-    step_crew(game)
-    assert assistant["npc_goal"] == "wander"
-
-
-def test_the_jailed_and_the_badly_hurt_do_not_move():
+def test_the_jailed_and_the_badly_hurt_do_not_move(monkeypatch):
     game = new_game()
     assistant, doctor = crew(game, "Staff Assistant"), crew(game, "Doctor")
     assistant.update(location={"x": 0, "y": 1}, npc_goal="wander")
     hurt_badly(assistant)
     only(game, assistant)
+    rolls(monkeypatch, roll=0.0, pick=lambda rooms: BAR_KEY)
     step_crew(game)
     assert assistant["location"] == {"x": 0, "y": 1}
     assert doctor["on_duty"]
@@ -431,7 +408,7 @@ def test_a_guard_visiting_a_room_collects_fines_and_arrests_the_wanted(monkeypat
     doctor.update(in_jail=False, fine_amount=30)
     engineer.update(in_jail=False, warrant=True, warrant_reason="Sabotage")
     game.player_data.update(fine_amount=40)
-    dice(monkeypatch, 0.99)
+    rolls(monkeypatch, roll=0.99)
     step_crew(game)
     assert (doctor["fine_amount"], game.player_data["fine_amount"]) == (0, 0)
     assert is_jailed(engineer)
@@ -457,43 +434,47 @@ def test_a_guard_visiting_a_room_leaves_a_player_elsewhere_alone():
 
 
 def test_wandering_crew_sometimes_get_hurt_or_heal(monkeypatch):
-    member = new_game().station_crew[0]
-    events = iter(["minor_injury", "head", "minor_heal", "head", "nothing"])
-    dice(monkeypatch, 0.0, pick=lambda options: next(events), randint=lambda low, high: 5)
-    npc_movement._apply_silent_npc_event(member)
-    assert member["limbs"]["head"] == 95
-    npc_movement._apply_silent_npc_event(member)
-    npc_movement._apply_silent_npc_event(member)
-    assert member["limbs"]["head"] == 100
+    game, assistant = alone("Staff Assistant")
+    assistant["location"] = {"x": 0, "y": 1}
+    head = []
+    for outcome in ("minor_injury", "minor_heal", "nothing"):
+        assistant["npc_goal"] = "wander"
+        rolls(monkeypatch, roll=0.0, pick=prefer(outcome), randint=lambda low, high: 5)
+        step_crew(game)
+        head.append(assistant["limbs"]["head"])
+    assert head == [95, 100, 100]
 
 
 def test_healing_skips_crew_who_are_not_hurt(monkeypatch):
-    member = new_game().station_crew[0]
-    dice(monkeypatch, 0.0, pick=lambda options: "minor_heal")
-    npc_movement._apply_silent_npc_event(member)
-    assert set(member["limbs"].values()) == {100}
+    game, assistant = alone("Staff Assistant")
+    assistant.update(location={"x": 0, "y": 1}, npc_goal="wander")
+    rolls(monkeypatch, roll=0.0, pick=prefer("minor_heal"))
+    step_crew(game)
+    assert set(assistant["limbs"].values()) == {100}
 
 
 def test_wandering_crew_sometimes_commit_petty_crimes(monkeypatch):
     game = new_game()
-    by_job = {npc["job"]: npc for npc in game.station_crew}
-    dice(monkeypatch, 0.0, pick=lambda options: options[-1])
-    for job in ("Doctor", "Captain", "Security Guard"):
-        jail._maybe_commit_petty_crime(by_job[job])
-    assert (by_job["Doctor"]["warrant"], by_job["Doctor"]["warrant_reason"]) == (True, PETTY_CRIMES[-1])
-    assert not by_job["Captain"]["warrant"] and not by_job["Security Guard"]["warrant"]
-    by_job["Doctor"]["warrant_reason"] = "Brawling"
-    jail._maybe_commit_petty_crime(by_job["Doctor"])
-    assert by_job["Doctor"]["warrant_reason"] == "Brawling"
+    doctor, captain, guard = walkers = [crew(game, job) for job in ("Doctor", "Captain", "Security Guard")]
+    only(game, *walkers)
+    for npc in walkers:
+        send_for_a_walk(npc)
+    rolls(monkeypatch, roll=0.0, pick=lambda options: options[-1])
+    step_crew(game)
+    assert (doctor["warrant"], doctor["warrant_reason"]) == (True, PETTY_CRIMES[-1])
+    assert not captain["warrant"] and not guard["warrant"]
+    doctor["warrant_reason"] = "Brawling"
+    step_crew(game)
+    assert doctor["warrant_reason"] == "Brawling"
 
 
 def test_crimes_are_rare_and_happen_on_a_wandering_step(monkeypatch):
     game, assistant = alone("Staff Assistant")
     assistant.update(location={"x": 0, "y": 1}, npc_goal="wander")
-    dice(monkeypatch, jail.NPC_CRIME_CHANCE)
+    rolls(monkeypatch, roll=jail.NPC_CRIME_CHANCE)
     step_crew(game)
     assert assistant["warrant"] is False
-    dice(monkeypatch, 0.0, pick=lambda options: "nothing" if "nothing" in options else options[0])
+    rolls(monkeypatch, roll=0.0, pick=lambda options: "nothing" if "nothing" in options else options[0])
     assistant["npc_goal"] = "wander"
     monkeypatch.setattr(npc_movement, "ROAMER_ROOM_VISIT_CHANCE", -1)
     step_crew(game)

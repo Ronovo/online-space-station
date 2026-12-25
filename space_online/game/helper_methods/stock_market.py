@@ -2,9 +2,16 @@
 
 import random
 
-from space_online.game.helper_methods.errands import counted
+from space_online.game.helper_methods.credits import can_afford, pay_credits
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
-from space_online.game.helper_methods.ui_panels import panel_action, register_panel
+from space_online.game.helper_methods.ui_panels import (
+    BACK_TO_PDA,
+    kept_number,
+    panel_action,
+    register_panel,
+    typed_int,
+)
+from space_online.game.helper_methods.wording import counted
 
 DEFAULT_COMPANY_NAMES = [
     "TechCorp",
@@ -24,7 +31,12 @@ DEFAULT_COMPANY_NAMES = [
     "SmartHome",
 ]
 
-CYCLE_INTERVAL_SECONDS = 300  # a new cycle every 5 minutes of master game time
+CYCLE_INTERVAL_SECONDS = 300
+# How far a company with no real news about it moves in a cycle, as a fraction of the price.
+CYCLE_MOVE_RANGE = (-0.10, 0.10)
+STARTING_PRICE_RANGE = (10, 1000)
+STARTING_HISTORY_CYCLES = 5
+MAX_PRICE_HISTORY = 50
 
 NEWS_PER_CYCLE = 3
 NEWS_REAL_CHANCE = 0.6
@@ -46,71 +58,20 @@ NEWS_HEADLINES = {
 }
 
 
-class Company:
-    def __init__(self, name, starting_value):
-        self.name = name
-        self.current_value = starting_value
-        self.previous_value = starting_value
-        self.price_history = [starting_value]
-
-    @classmethod
-    def from_save(cls, data):
-        """A live company from its saved dict."""
-        company = cls(data["name"], data["current_value"])
-        company.previous_value = data["previous_value"]
-        company.price_history = data["price_history"]
-        return company
-
-    def update_value(self, direction=None):
-        """Move the price for a new cycle: at random, or up or down when real news pushes it."""
-        self.previous_value = self.current_value
-
-        if direction is None:
-            change = random.uniform(-0.10, 0.10)
-        else:
-            change = random.uniform(*NEWS_MOVE_RANGE) * (1 if direction == "up" else -1)
-
-        self.current_value = max(1.0, self.current_value * (1 + change))
-        self.price_history.append(self.current_value)
-        if len(self.price_history) > 50:
-            self.price_history.pop(0)
+def new_company(name, value):
+    return {"name": name, "current_value": value, "previous_value": value, "price_history": [value]}
 
 
-def create_default_companies(history_cycles=5):
-    """Create the default company list with optional price history."""
-    companies = [Company(name, random.uniform(10, 1000)) for name in DEFAULT_COMPANY_NAMES]
-    for _ in range(history_cycles):
-        for company in companies:
-            company.update_value()
-    return companies
-
-
-def serialize_companies(companies):
-    """Serialize live company objects for player_data storage."""
-    return [
-        {
-            "name": company.name,
-            "current_value": company.current_value,
-            "previous_value": company.previous_value,
-            "price_history": company.price_history,
-        }
-        for company in companies
-    ]
-
-
-def get_seconds_until_next_cycle(elapsed_seconds, interval=CYCLE_INTERVAL_SECONDS):
-    """Calculate seconds remaining until the next market cycle, per the master timer."""
-    return int(max(0, interval - (elapsed_seconds % interval)))
-
-
-def default_stock_market_state():
-    """Return a fresh stock_market block for player_data."""
-    return {
-        "cycle_number": 1,
-        "companies": [],
-        "news": [],
-        "trade_log": [],
-    }
+def move_price(company, direction=None):
+    """Move the price for a new cycle: at random, or up or down when real news pushes it."""
+    company["previous_value"] = company["current_value"]
+    if direction is None:
+        change = random.uniform(*CYCLE_MOVE_RANGE)
+    else:
+        change = random.uniform(*NEWS_MOVE_RANGE) * (1 if direction == "up" else -1)
+    company["current_value"] = max(1.0, company["current_value"] * (1 + change))
+    company["price_history"].append(company["current_value"])
+    del company["price_history"][:-MAX_PRICE_HISTORY]
 
 
 def generate_news(companies):
@@ -122,17 +83,38 @@ def generate_news(companies):
     for company in random.sample(companies, min(NEWS_PER_CYCLE, len(companies))):
         direction = random.choice(("up", "down"))
         news.append({
-            "company": company.name,
+            "company": company["name"],
             "direction": direction,
-            "text": random.choice(NEWS_HEADLINES[direction]).format(name=company.name),
+            "text": random.choice(NEWS_HEADLINES[direction]).format(name=company["name"]),
             "real": random.random() < NEWS_REAL_CHANCE,
         })
     return news
 
 
-def round_credits(value):
-    """Credits are kept to the cent, rounded."""
-    return round(value, 2)
+def new_stock_market():
+    """The stock_market block of a new shift: every company with a few cycles of prices behind it, and the first
+    cycle's news."""
+    companies = [new_company(name, random.uniform(*STARTING_PRICE_RANGE)) for name in DEFAULT_COMPANY_NAMES]
+    for _ in range(STARTING_HISTORY_CYCLES):
+        for company in companies:
+            move_price(company)
+    return {"cycle_number": 1, "companies": companies, "news": generate_news(companies), "trade_log": []}
+
+
+def tick_market(player_data):
+    """Advance the market to match the master timer: cycle N ends at N * CYCLE_INTERVAL_SECONDS."""
+    market = player_data["stock_market"]
+    target_cycle = int(get_elapsed_seconds(player_data) // CYCLE_INTERVAL_SECONDS) + 1
+    while market["cycle_number"] < target_cycle:
+        pushed = {item["company"]: item["direction"] for item in market["news"] if item["real"]}
+        for company in market["companies"]:
+            move_price(company, pushed.get(company["name"]))
+        market["news"] = generate_news(market["companies"])
+        market["cycle_number"] += 1
+
+
+def get_seconds_until_next_cycle(elapsed_seconds):
+    return int(CYCLE_INTERVAL_SECONDS - elapsed_seconds % CYCLE_INTERVAL_SECONDS)
 
 
 # The trade log keeps this many of the most recent cycles that had trades.
@@ -172,45 +154,6 @@ def generate_market_tip(news):
     return f"Overheard in the hall: {random.choice(news)['text']}."
 
 
-class StockMarketEngine:
-    """Owns live market state and master-timer-driven tick logic."""
-
-    def __init__(self, companies, news=None):
-        self.companies = companies
-        self.cycle_number = 1
-        self.news = news if news is not None else []
-
-    def tick_if_due(self, elapsed_seconds):
-        """Advance the market to match the master timer.
-
-        Cycles are scheduled purely off ``elapsed_seconds``: cycle N ends at
-        ``N * CYCLE_INTERVAL_SECONDS``.
-        """
-        target_cycle = int(elapsed_seconds // CYCLE_INTERVAL_SECONDS) + 1
-        while self.cycle_number < target_cycle:
-            pushed = {item["company"]: item["direction"] for item in self.news if item["real"]}
-            for company in self.companies:
-                company.update_value(pushed.get(company.name))
-            self.news = generate_news(self.companies)
-            self.cycle_number += 1
-
-    def sync_to_player_data(self, player_data):
-        """Write current market state into player_data."""
-        player_data["stock_market"].update({
-            "cycle_number": self.cycle_number,
-            "companies": serialize_companies(self.companies),
-            "news": self.news,
-        })
-
-    @classmethod
-    def from_player_data(cls, player_data):
-        """Build an engine from the market state saved on player_data."""
-        market_data = player_data["stock_market"]
-        engine = cls([Company.from_save(data) for data in market_data["companies"]], market_data["news"])
-        engine.cycle_number = market_data["cycle_number"]
-        return engine
-
-
 FILTER_GROUPS = (
     ("filter", "Filter Stocks:", (("All", "Show All"), ("Affordable", "Affordable"), ("Expensive", "Expensive"))),
     ("sort", "Sort By Price:", (("price_asc", "Low to High"), ("price_desc", "High to Low"))),
@@ -219,6 +162,7 @@ FILTER_GROUPS = (
 )
 FILTER_VALUES = {group: {value for value, _ in options} for group, _, options in FILTER_GROUPS}
 SHARE_OPTIONS = (1, 5, 10, 25, 50, 100)
+MAX_SHARES = 1_000_000
 
 CHART_WIDTH = 560
 CHART_HEIGHT = 300
@@ -229,25 +173,32 @@ def _market_filters(state):
     return {group: state.get(group, options[0][0]) for group, _, options in FILTER_GROUPS}
 
 
-def _filtered_companies(companies, player_credits, holdings, filters):
+def _price_change(company):
+    """(credits, percent) the company's price moved by this cycle."""
+    change = company["current_value"] - company["previous_value"]
+    return change, change / company["previous_value"] * 100
+
+
+def _filtered_companies(player_data, filters):
     """Companies passing the affordability/ownership/trend filters, price-sorted."""
+    holdings = player_data["stock_holdings"]
     listed = []
-    for company in companies:
-        can_afford = player_credits // company.current_value >= 1
+    for company in player_data["stock_market"]["companies"]:
+        affordable = can_afford(player_data, company["current_value"])
         passes_affordability = (
             filters["filter"] == "All"
-            or (filters["filter"] == "Affordable" and can_afford)
-            or (filters["filter"] == "Expensive" and not can_afford)
+            or (filters["filter"] == "Affordable" and affordable)
+            or (filters["filter"] == "Expensive" and not affordable)
         )
 
-        is_owned = holdings.get(company.name, 0) > 0
+        is_owned = holdings.get(company["name"], 0) > 0
         passes_ownership = (
             filters["ownership"] == "all"
             or (filters["ownership"] == "owned" and is_owned)
             or (filters["ownership"] == "not_owned" and not is_owned)
         )
 
-        price_change = company.current_value - company.previous_value
+        price_change, _ = _price_change(company)
         passes_trend = (
             filters["trend"] == "all"
             or (filters["trend"] == "rising" and price_change > 0)
@@ -257,15 +208,14 @@ def _filtered_companies(companies, player_credits, holdings, filters):
         if passes_affordability and passes_ownership and passes_trend:
             listed.append(company)
 
-    listed.sort(key=lambda c: c.current_value, reverse=filters["sort"] == "price_desc")
+    listed.sort(key=lambda c: c["current_value"], reverse=filters["sort"] == "price_desc")
     return listed
 
 
 def _listed_and_selected(game, state):
     """Return (listed companies, selected company); selection falls back to the first row."""
-    listed = _filtered_companies(game.market_engine.companies, game.player_data["credits"],
-                                 game.player_data["stock_holdings"], _market_filters(state))
-    selected = next((c for c in listed if c.name == state.get("selected")), None)
+    listed = _filtered_companies(game.player_data, _market_filters(state))
+    selected = next((c for c in listed if c["name"] == state.get("selected")), None)
     if selected is None and listed:
         selected = listed[0]
     return listed, selected
@@ -273,7 +223,7 @@ def _listed_and_selected(game, state):
 
 def _price_chart(company):
     """Polyline points and axis ticks for an inline SVG price-history chart."""
-    prices = company.price_history
+    prices = company["price_history"]
     left, right, top, bottom = CHART_MARGINS
     plot_w = CHART_WIDTH - left - right
     plot_h = CHART_HEIGHT - top - bottom
@@ -297,25 +247,25 @@ def _price_chart(company):
         "right": CHART_WIDTH - right,
         "bottom": CHART_HEIGHT - bottom,
         "points": " ".join(f"{px(i):.1f},{py(v):.1f}" for i, v in enumerate(prices)),
-        "color": "green" if prices[-1] >= prices[0] else "red",
+        "tone": "ok" if prices[-1] >= prices[0] else "bad",
         "y_ticks": [
             {"y": py(low + (high - low) * k / 4), "label": label_format.format(low + (high - low) * k / 4)}
             for k in range(5)
         ],
         "x_ticks": [{"x": px(i), "label": str(i)} for i in sorted({0, span_x // 2, span_x})],
-        "title": f"{company.name} Price History",
+        "title": f"{company['name']} Price History",
     }
 
 
 def _company_row(company, holdings):
     """One line of the company list: its price, how it moved this cycle, and the shares held."""
-    change_pct = (company.current_value - company.previous_value) / company.previous_value * 100
+    _, change_pct = _price_change(company)
     return {
-        "name": company.name,
-        "price": company.current_value,
+        "name": company["name"],
+        "price": company["current_value"],
         "change_pct": change_pct,
         "trend": "up" if change_pct > 0 else "down" if change_pct < 0 else "flat",
-        "owned": holdings.get(company.name, 0),
+        "owned": holdings.get(company["name"], 0),
     }
 
 
@@ -323,48 +273,53 @@ def _company_row(company, holdings):
 def stock_market_panel(game, state):
     listed, selected = _listed_and_selected(game, state)
     credits = game.player_data["credits"]
+    market = game.player_data["stock_market"]
 
     remaining = get_seconds_until_next_cycle(get_elapsed_seconds(game.player_data))
-    if remaining <= 0:
-        timer = {"text": "Updating Market...", "color": "green"}
+    if remaining == 0:
+        timer = {"text": "Updating Market...", "tone": "ok"}
     else:
         timer = {
             "text": f"Next Update: {remaining // 60:02d}:{remaining % 60:02d}",
-            "color": "yellow" if remaining > 15 else "orange" if remaining > 5 else "red",
+            "tone": "caution" if remaining > 15 else "warn" if remaining > 5 else "bad",
         }
 
     detail = None
     if selected is not None:
-        price_change = selected.current_value - selected.previous_value
-        owned = game.player_data["stock_holdings"].get(selected.name, 0)
+        price_change, change_pct = _price_change(selected)
+        owned = game.player_data["stock_holdings"].get(selected["name"], 0)
         detail = {
-            "name": selected.name,
-            "price": selected.current_value,
+            "name": selected["name"],
+            "price": selected["current_value"],
             "change": price_change,
-            "change_pct": (price_change / selected.previous_value) * 100,
-            "change_color": "green" if price_change >= 0 else "red",
+            "change_pct": change_pct,
+            "change_tone": "ok" if price_change >= 0 else "bad",
             "owned": owned,
-            "total_value": owned * selected.current_value,
-            "max_buy": int(credits / selected.current_value),
+            "total_value": owned * selected["current_value"],
+            "max_buy": int(credits / selected["current_value"]),
             "max_sell": owned,
             "chart": _price_chart(selected),
         }
 
     holdings = game.player_data["stock_holdings"]
-    prices = {company.name: company.current_value for company in game.market_engine.companies}
+    prices = {company["name"]: company["current_value"] for company in market["companies"]}
+    read_only = bool(state.get("read_only"))
     return {
-        "cycle": game.market_engine.cycle_number,
+        "close_label": BACK_TO_PDA if read_only else "Back to Computer",
+        "cycle": market["cycle_number"],
         "timer": timer,
         "credits": credits,
         "portfolio_value": sum(shares * prices.get(name, 0) for name, shares in holdings.items()),
-        "news": [{"text": item["text"], "direction": item["direction"]} for item in game.market_engine.news],
+        "news": [{"text": item["text"], "direction": item["direction"]} for item in market["news"]],
         "filter_groups": FILTER_GROUPS,
         "filters": _market_filters(state),
         "companies": [_company_row(company, holdings) for company in listed],
-        "selected": selected.name if selected else None,
+        "selected": selected["name"] if selected else None,
         "detail": detail,
         "share_options": SHARE_OPTIONS,
-        "read_only": bool(state.get("read_only")),
+        "max_shares": MAX_SHARES,
+        "shares": state.get("shares") or 1,
+        "read_only": read_only,
     }
 
 
@@ -378,16 +333,14 @@ def set_filter(game, state, args):
 @panel_action("stock_market")
 def select(game, state, args):
     name = str(args["name"])
-    if any(company.name == name for company in game.market_engine.companies):
+    if any(company["name"] == name for company in game.player_data["stock_market"]["companies"]):
         state["selected"] = name
+        state.pop("shares", None)
 
 
 def _requested_shares(game, args):
-    try:
-        shares = int(str(args.get("shares", "")).strip())
-    except ValueError:
-        shares = 0
-    if shares <= 0:
+    shares = typed_int(args, "shares") or 0
+    if not 0 < shares <= MAX_SHARES:
         game.alert("Input Error", "Please enter a valid number of shares.", kind="error")
         return None
     return shares
@@ -398,6 +351,7 @@ def _trade(game, state, args, side):
     is for looking only."""
     if state.get("read_only"):
         return
+    state["shares"] = kept_number(args, "shares")
     _, company = _listed_and_selected(game, state)
     shares = _requested_shares(game, args)
     if company is None or shares is None:
@@ -405,26 +359,26 @@ def _trade(game, state, args, side):
 
     player_data = game.player_data
     holdings = player_data["stock_holdings"]
-    total = shares * company.current_value
-    if side == "bought" and total > player_data["credits"]:
+    name, price = company["name"], company["current_value"]
+    total = shares * price
+    if side == "bought" and not can_afford(player_data, total):
         game.alert("Transaction Failed", "Not enough credits for this purchase.", kind="error")
         return
-    if side == "sold" and shares > holdings.get(company.name, 0):
+    if side == "sold" and shares > holdings.get(name, 0):
         game.alert("Transaction Failed", "You don't own that many shares.", kind="error")
         return
 
     sign = 1 if side == "bought" else -1
-    player_data["credits"] = round_credits(player_data["credits"] - sign * total)
-    holdings[company.name] = holdings.get(company.name, 0) + sign * shares
-    if holdings[company.name] <= 0:
-        del holdings[company.name]
-    record_trade(player_data, game.market_engine.cycle_number, side, company.name, shares,
-                 company.current_value, total)
+    pay_credits(player_data, -sign * total)
+    holdings[name] = holdings.get(name, 0) + sign * shares
+    if holdings[name] <= 0:
+        del holdings[name]
+    record_trade(player_data, player_data["stock_market"]["cycle_number"], side, name, shares, price, total)
     verb = side.title()
-    game.add_note(f"{verb} {counted(shares, 'share')} of {company.name} "
-                  f"at {company.current_value:.2f} cr/share (Total: {total:.2f} cr)")
-    state["selected"] = company.name
-    game.alert("Transaction Complete", f"{verb} {counted(shares, 'share')} of {company.name} for {total:.2f} credits.")
+    game.add_note(f"{verb} {counted(shares, 'share')} of {name} at {price:.2f} cr/share (Total: {total:.2f} cr)")
+    state["selected"] = name
+    del state["shares"]
+    game.alert("Transaction Complete", f"{verb} {counted(shares, 'share')} of {name} for {total:.2f} credits.")
 
 
 @panel_action("stock_market")
@@ -444,6 +398,5 @@ def history(game, state, args):
 
 @register_panel("trade_history", "Trade History")
 def trade_history_panel(game, state):
-    trade_log = game.player_data["stock_market"].get("trade_log")
-    return {"entries": list(reversed(trade_log)) if trade_log is not None else None}
+    return {"entries": list(reversed(game.player_data["stock_market"]["trade_log"]))}
 

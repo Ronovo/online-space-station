@@ -12,11 +12,11 @@ import random
 
 from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.errands import record_duty_done
-from space_online.game.helper_methods.game_clock import get_elapsed_seconds
+from space_online.game.helper_methods.game_clock import carry, get_elapsed_seconds
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb, limb_label
 from space_online.game.maps.donut import DEPARTURES_KEY, QUARTERS_KEY, ROOMS, location_key
 from space_online.game.objects.gases import OXYGEN_RICH, STATION_AIR
-from space_online.game.objects.items import get_item_definition, has_tool
+from space_online.game.objects.items import has_tool, item_name
 
 HAZARDS = {
     "breach": {
@@ -75,6 +75,12 @@ def hazard_rooms(player_data):
     return [(key, room_hazard(player_data, key)) for key in HAZARD_ROOM_KEYS if room_hazard(player_data, key)]
 
 
+def hazard_lines(player_data):
+    """[(room key, "Fire in the Kitchen")] for every room with a hazard."""
+    return [(key, f"{HAZARDS[kind]['name'].capitalize()} in the {ROOMS[key].name}")
+            for key, kind in hazard_rooms(player_data)]
+
+
 def set_hazard(player_data, room_key, kind):
     player_data["ship_map"][room_key]["hazard"] = kind
 
@@ -107,7 +113,7 @@ def fix_hazard(game, room_key):
     if kind is None:
         return
     hazard = HAZARDS[kind]
-    tool = get_item_definition(hazard["tool"])["name"]
+    tool = item_name(hazard["tool"])
     if not has_tool(player_data, hazard["tool"]):
         game.alert("Hazard", f"You need a {tool} to deal with the {hazard['name']}.", kind="warning")
         return
@@ -150,11 +156,9 @@ def tick_hazards(game, delta_seconds):
 
     timers = player_data["damage_timers"]
     here = location_key(player_data["location"])
-    kind = room_hazard(player_data, here) if here in HAZARD_ROOM_KEYS else None
+    kind = room_hazard(player_data, here)
     if kind is None or player_data["mining"]["expedition"]:
         timers["hazard_acc"] = 0.0
         return
-    timers["hazard_acc"] = timers.get("hazard_acc", 0.0) + delta_seconds
-    while timers["hazard_acc"] >= HAZARD_HURT_SECONDS:
-        timers["hazard_acc"] -= HAZARD_HURT_SECONDS
+    for _ in range(carry(timers, "hazard_acc", delta_seconds, HAZARD_HURT_SECONDS)):
         _hurt_player(game, kind)

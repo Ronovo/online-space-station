@@ -1,5 +1,3 @@
-"""Shared hallway/room lighting helpers."""
-
 # Battery band -> allowed hallway_lighting range (inclusive)
 LIGHTING_BANDS = {
     "normal": (6, 8),
@@ -14,7 +12,6 @@ DIM_LIGHTING_BATTERY = 15
 
 
 def battery_lighting_band(battery_level):
-    """Return the lighting band suggested by battery percent."""
     if battery_level <= EMERGENCY_LIGHTING_BATTERY:
         return "emergency"
     if battery_level <= DIM_LIGHTING_BATTERY:
@@ -37,7 +34,7 @@ def clamp_lighting_for_battery(station_power):
     if "hallway_lighting" in station_power["faults"]:
         return
     band = battery_lighting_band(station_power["battery_level"])
-    if station_power.get("last_lighting_battery_band") == band:
+    if station_power["last_lighting_battery_band"] == band:
         return
     station_power["last_lighting_battery_band"] = band
     levels = station_power["system_levels"]
@@ -47,33 +44,18 @@ def clamp_lighting_for_battery(station_power):
 
 
 def lighting_style(hallway_lighting, place="hallway"):
-    """Return bg/fg and the lighting sentence (light) for a hallway_lighting level.
+    """Return the band the screen is lit in (lighting, a key of LIGHTING_BANDS) and the lighting sentence (light)
+    for a hallway_lighting level.
 
-    place should be \"hallway\" or \"room\" for the well-lit sentence.
+    place should be "hallway" or "room" for the well-lit sentence.
     """
     level = int(hallway_lighting)
-    place_word = "hallway" if place == "hallway" else "room"
 
-    if level <= 2:
+    if level <= LIGHTING_BANDS["emergency"][1]:
         return {
-            "bg": "#220000",
-            "fg": "#FF5555",
+            "lighting": "emergency",
             "light": "Emergency lighting casts an eerie red glow. Most systems are offline.",
         }
-    if level <= 5:
-        return {
-            "bg": "#111111",
-            "fg": "#BBBBBB",
-            "light": "The lights are dimmed to conserve power.",
-        }
-    if level >= 9:
-        return {
-            "bg": "black",
-            "fg": "white",
-            "light": f"This {place_word} is very well lit.",
-        }
-    return {
-        "bg": "black",
-        "fg": "white",
-        "light": "",
-    }
+    if level <= LIGHTING_BANDS["dim"][1]:
+        return {"lighting": "dim", "light": "The lights are dimmed to conserve power."}
+    return {"lighting": "normal", "light": f"This {place} is very well lit." if level >= 9 else ""}

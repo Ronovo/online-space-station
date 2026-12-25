@@ -3,9 +3,16 @@ import re
 import pytest
 from markupsafe import escape
 
-from helpers import new_game, register, start_round
-from space_online.game.helper_methods import lighting_helper, oxygen_helper, power_constants, random_events, rounds
-from space_online.game.character_methods.character_creation import JOBS
+from helpers import register, start_round
+from space_online.game.helper_methods import (
+    flight_events,
+    lighting_helper,
+    oxygen_helper,
+    power_constants,
+    random_events,
+    rounds,
+)
+from space_online.game.character_methods.character_creation import JOBS, STARTING_FILES
 from space_online.game.helper_methods.artifacts import ARTIFACT_KINDS, TELE_MULTIPLIERS
 from space_online.game.helper_methods.errands import MAX_OPEN_DUTIES
 from space_online.game.helper_methods.pda import LOW_ORE, MAX_FILE_CHARS, MAX_MESSAGES, MAX_OWN_FILES
@@ -15,11 +22,17 @@ from space_online.game.objects.items import get_item_definition
 from space_online.game.objects.mining_items import SURFACE_ORES
 from space_online.game.special_rooms.cargo import COUNTER_PRICES, ORDER_PRICES
 from space_online.game.special_rooms import quarters
-from space_online.webapp.wiki import PAGES, WIKI_SECTIONS, job_stations, page_slug
+from space_online.game.special_rooms.med_bay import COST_MULTIPLIERS
+from space_online.webapp.wiki import PAGES, WIKI_SECTIONS, file_text, job_stations, page_slug, render_markdown
 
 
 def text(response):
     return response.get_data(as_text=True)
+
+
+def flat(response):
+    """A page's text with every run of white space as one space."""
+    return " ".join(text(response).split())
 
 
 def test_the_index_lists_basics_then_systems_then_jobs_without_a_login(client):
@@ -35,13 +48,19 @@ def test_the_index_lists_basics_then_systems_then_jobs_without_a_login(client):
 
 
 @pytest.mark.parametrize("slug", sorted(PAGES))
-def test_every_page_opens_without_a_login_and_its_guide_links_work(client, slug):
+def test_every_page_opens_without_a_login(client, slug):
     response = client.get(f"/wiki/{slug}")
     assert response.status_code == 200
     html = text(response)
     assert f"<h1>{PAGES[slug]}</h1>" in html
     assert 'aria-current="page"' in html
-    for link in set(re.findall(r'href="(/wiki/[^"]*)"', html)):
+
+
+def test_every_guide_link_on_every_page_works(client):
+    links = set()
+    for slug in PAGES:
+        links.update(re.findall(r'href="(/wiki/[^"]*)"', text(client.get(f"/wiki/{slug}"))))
+    for link in sorted(links):
         assert client.get(link).status_code == 200, link
 
 
@@ -72,8 +91,32 @@ def test_every_job_has_a_page():
 def test_a_job_page_shows_the_job_from_the_game(client):
     html = text(client.get("/wiki/Doctor"))
     assert f"<dd>{JOBS['Doctor']['credits']}</dd>" in html
+    assert f"<dt>Career salary</dt><dd>{JOBS['Doctor']['credits'] // 10} every 10 minutes</dd>" in html
     assert str(escape(JOBS["Doctor"]["description"])) in html
     assert "<li>MedBay: MedBay Station</li>" in html
+
+
+@pytest.mark.parametrize("page, workers", [
+    ("Bar", "Bartenders"), ("Botany", "Botanists"), ("Cargo", "Quartermasters"), ("Chemistry", "Scientists"),
+    ("Engineering", "Engineers"), ("Kitchen", "Chefs"), ("Medical", "Doctors"), ("Mining", "Miners"),
+])
+def test_a_room_page_says_who_can_work_its_station(client, page, workers):
+    assert f"{workers}, the Head of Personnel and the Captain can work it." in flat(client.get(f"/wiki/{page}"))
+
+
+def test_the_guide_quotes_the_range_bounties_and_the_treatment_prices(client):
+    bounties = "Small 100, Medium 200, Large 400 credits"
+    assert f"each size in a shift: {bounties}. A Dud pays nothing." in flat(client.get("/wiki/Atmospherics"))
+    assert f"the range bounty for its size: {bounties}." in flat(client.get("/wiki/Duties_and_Job_Events"))
+    assert "for 100, 200, 400 credits by size." in flat(client.get("/wiki/Scientist"))
+    prices = ", ".join(f"{kind} {price}" for kind, price in COST_MULTIPLIERS.items())
+    assert f"for a price per point of damage: {prices} credits." in flat(client.get("/wiki/Health"))
+    assert f"It costs, per point of damage: {prices} credits." in flat(client.get("/wiki/Medical"))
+
+
+def test_the_guide_says_save_and_exit_goes_away_while_a_panel_is_open(client):
+    assert ("in the hallways and your Quarters while no panel is open, takes you back to the lobby"
+            in flat(client.get("/wiki/Getting_Started")))
 
 
 def test_job_stations_follow_door_access():
@@ -160,7 +203,7 @@ def test_every_page_links_to_the_guide_from_its_header_in_a_new_tab(client):
 
 def test_the_hazards_page_lists_every_hallway_accident(client):
     page = text(client.get("/wiki/Hazards"))
-    accidents = [event["title"] for event in random_events._static_events(new_game()) if event["type"] == "bad"]
+    accidents = [title for title, _, _ in random_events.HALLWAY_EVENTS["bad"]]
     assert accidents and all(f"<td>{title}</td>" in page for title in accidents)
     assert "<td>Chemical Spill</td><td>Left leg 5-10%, burn 5-15%, poison 10-20%</td>" in page
 
@@ -185,8 +228,8 @@ def test_the_shuttle_page_quotes_the_game(client, monkeypatch):
     monkeypatch.setattr(rounds, "LAUNCH_THROW_DAMAGE_RANGE", (11, 22))
     monkeypatch.setattr(rounds, "FLIGHT_EVENT_RANGE_SECONDS", (5, 45))
     monkeypatch.setattr(quarters, "SHUTTLE_BED_HEAL_PER_MINUTE", 35)
-    monkeypatch.setattr(random_events, "TURBULENCE_DAMAGE_RANGE", (6, 16))
-    monkeypatch.setattr(random_events, "FLIGHT_REMEDY_REWARD_RANGE", (40, 90))
+    monkeypatch.setattr(flight_events, "TURBULENCE_DAMAGE_RANGE", (6, 16))
+    monkeypatch.setattr(flight_events, "FLIGHT_REMEDY_REWARD_RANGE", (40, 90))
     page = " ".join(text(client.get("/wiki/Rounds_and_the_Shuttle")).split())
     for line in ("the shuttle warns 20 seconds before it leaves", "hurts a limb by 11-22%",
                  "it mends every limb by 35% a minute", "one thing happens 5 to 45 seconds into the flight",
@@ -210,3 +253,74 @@ def test_the_cargo_page_sells_every_botany_product_aloe_included(client):
              for seed_id in BOTANY_SEED_IDS]
     assert "Aloe" in grown
     assert f": {', '.join(grown)}</td>" in text(client.get("/wiki/Cargo"))
+
+
+def test_the_crew_page_says_sleeping_crew_never_answer_a_call(client):
+    page = text(client.get("/wiki/Crew"))
+    calls = page[page.index("<b>Call</b>"):page.index("<h2>Too hurt to work</h2>")]
+    assert "asleep" in calls and "never answers" in calls and 'href="/wiki/Life_Support"' in calls
+
+
+@pytest.mark.parametrize("slug, button", [("Duties_and_Job_Events", "<b>Duties</b> button"),
+                                          ("Getting_Started", "<h2>The Character Sheet</h2>")])
+def test_the_guide_leaves_the_fight_screen_out_of_where_duties_and_the_sheet_open(client, slug, button):
+    page = " ".join(text(client.get(f"/wiki/{slug}")).split())
+    said = page[page.index(button):][:160]
+    assert "every screen except a fight" in said
+
+
+def test_a_wiki_page_becomes_markdown_text(app):
+    with app.test_request_context():
+        stores = file_text("Station Stores")
+        botanist = file_text("Botanist")
+    assert stores.startswith("# Station Stores\n\nThe departments run on what the others make.")
+    assert "| Store | Filled by | Used by | Starts with | Holds |\n| --- | --- | --- | --- | --- |\n| Ore |" in stores
+    assert "\n\n## When the crew hold the jobs\n\n" in stores
+    assert "- The Miner sends up 2 ore every 60 seconds.\n- The Botanist sends" in stores
+    assert "- **Miner**: sell ore at the [Cargo](Cargo.md) Bay's export counter.\n" in stores
+    assert "Player Guide" not in stores and "<" not in stores and stores.endswith(".\n")
+
+    assert botanist.startswith("# Botanist\n\n**Department**\n\nCivilian\n\n")
+    assert "**Stations**\n\n- Botany Lab: Botany Station\n\n" in botanist
+    assert "**Crop Request**: the Bartender asks for a piece of produce you carry or have growing" in botanist
+
+
+def test_markdown_renders_as_headings_paragraphs_lists_emphasis_and_tables():
+    markdown = ("# Title\n\nOne line\nand the next.\n\n## Part\n### Bit\n#### Not a heading\n\n"
+                "- **Bold** item\n- *Italic* item\n\n| A | B |\n| --- | --- |\n| 1 | **2** |\n\n| No | Header |\n")
+    assert render_markdown(markdown) == "\n".join((
+        "<h1>Title</h1>",
+        "<p>One line and the next.</p>",
+        "<h2>Part</h2>",
+        "<h3>Bit</h3>",
+        "<p>#### Not a heading</p>",
+        "<ul><li><b>Bold</b> item</li><li><i>Italic</i> item</li></ul>",
+        '<table class="wiki-table"><thead><tr><th>A</th><th>B</th></tr></thead>'
+        "<tbody><tr><td>1</td><td><b>2</b></td></tr></tbody></table>",
+        '<table class="wiki-table"><tbody><tr><td>No</td><td>Header</td></tr></tbody></table>',
+    ))
+
+
+def test_markdown_shows_any_html_in_a_file_as_text():
+    assert render_markdown("<script>alert(1)</script> & **<b>**") == (
+        "<p>&lt;script&gt;alert(1)&lt;/script&gt; &amp; <b>&lt;b&gt;</b></p>")
+
+
+def test_a_guide_file_keeps_the_wiki_pages_links_to_other_pages(app):
+    with app.test_request_context():
+        assert "See [Health](Health.md)." in file_text("Items and Hands")
+        assert "guide index" in file_text("Getting Started") and "[guide index]" not in file_text("Getting Started")
+
+
+def test_a_link_opens_only_a_file_in_the_guide_folder():
+    assert render_markdown("See [Health](Health.md), [Cargo](Cargo.md) and [<b>](x.md).", ["Health.md"]) == (
+        '<p>See <button type="button" class="link-button" data-action="panel.follow" '
+        "data-args='{&#34;name&#34;: &#34;Health.md&#34;}'>Health</button>, Cargo and &lt;b&gt;.</p>")
+
+
+def test_a_guide_page_and_the_sample_home_file_render_with_no_markdown_left(app):
+    with app.test_request_context():
+        pages = (file_text("Station Stores"), file_text("Botanist"), STARTING_FILES["home/home.md"])
+    for page in pages:
+        html_text = re.sub(r"<[^>]+>", "", render_markdown(page))
+        assert "**" not in html_text and "| " not in html_text and "\n#" not in "\n" + html_text, page[:20]

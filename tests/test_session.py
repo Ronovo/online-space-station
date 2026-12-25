@@ -1,17 +1,44 @@
-import time
+import json
 
 import pytest
 
-from helpers import change_job, crew, drain, fix_random, in_room, new_game, notes, open_station, reports, tick_after
+from helpers import (
+    at_atmospherics_station,
+    board_shuttle,
+    change_job,
+    crew,
+    ctx,
+    drain,
+    fix_random,
+    in_room,
+    last_message,
+    messages,
+    new_game,
+    notes,
+    open_station,
+    panel,
+    reports,
+    suffocate,
+    tick_after,
+)
 from space_online.game import main
-from space_online.game.helper_methods import game_clock, jail, player_movement, ui_panels
-from space_online.game.helper_methods.rounds import CAREER
+from space_online.game.helper_methods import game_clock, gas_mix, jail, player_movement, ui_panels
+from space_online.game.helper_methods.rounds import ANTAGONIST, CAREER, SHUTTLE_LOCKOUT_SECONDS, kill_player, round_over
 from space_online.game.helper_methods.oxygen_helper import OXYGEN_DEATH_TITLE, POST_DEATH_OXYGEN
-from space_online.game.helper_methods.power_constants import LOW_POWER_ALERT, POWER_OUTAGE_ALERT
-from space_online.game.helper_methods.station_power import POWER_MODE_LEVELS, tick_power
-from space_online.game.maps.donut import BAR_KEY, QUARTERS_KEY, QUARTERS_LOCATION, SECURITY_KEY
+from space_online.game.helper_methods.power_constants import fault_system
+from space_online.game.main import MAX_NOTES
+from space_online.game.maps import donut
+from space_online.game.maps.donut import (
+    BAR_KEY,
+    BRIDGE_KEY,
+    MEDBAY_KEY,
+    QUARTERS_KEY,
+    SECURITY_KEY,
+    location_from_key,
+)
 
 QUIET_TILE = {"x": 2, "y": 5}
+QUARTERS_LOCATION = location_from_key(QUARTERS_KEY)
 
 
 @pytest.fixture(autouse=True)
@@ -32,8 +59,12 @@ def on_tile(game, x, y):
     return game
 
 
+def step_north(game):
+    game.perform("game.move", {"direction": "north"})
+
+
 def message_texts(game):
-    return [message for _, message, _ in game._messages]
+    return [message for _, message in messages(game)]
 
 
 def grid_labels(view):
@@ -73,6 +104,18 @@ def test_no_walking_inside_a_room_or_with_a_panel_open():
     assert game.player_data["location"] == {"x": 0, "y": 0}
 
 
+def test_walking_never_steps_onto_a_room_door():
+    game = new_game()
+    for room_key, room in donut.ROOMS.items():
+        hx, hy = room.hallway
+        room = donut.location_from_key(room_key)
+        for direction, (dx, dy) in donut.DIRECTION_STEPS.items():
+            if (hx + dx, hy + dy) == (room["x"], room["y"]):
+                game.player_data["location"] = {"x": hx, "y": hy}
+                game.perform("game.move", {"direction": direction})
+                assert game.player_data["location"] == {"x": hx, "y": hy}
+
+
 def test_entering_and_leaving_a_room():
     game = on_tile(quiet(new_game()), 0, 3)
     game.perform("game.enter_room", {"room_key": BAR_KEY})
@@ -82,10 +125,21 @@ def test_entering_and_leaving_a_room():
     assert game.player_data["location"] == {"x": 0, "y": 3}
 
 
-@pytest.mark.parametrize("where, panel", [((0, 0), False), ((0, 3), True)])
-def test_only_the_door_in_front_of_you_opens_and_only_with_no_panel_open(where, panel):
+@pytest.mark.parametrize("room_key", donut.ROOMS)
+def test_the_button_on_the_tile_before_a_rooms_door_enters_it(room_key):
+    room = donut.ROOMS[room_key]
+    game = on_tile(quiet(new_game()), *room.hallway)
+    row, col = room.button
+    assert game.view()["screen"]["grid"][row][col] == {
+        "label": room.name, "action": "game.enter_room", "args": {"room_key": room_key}}
+    game.perform("game.enter_room", {"room_key": room_key})
+    assert game.location_key() == room_key
+
+
+@pytest.mark.parametrize("where, panel_open", [((0, 0), False), ((0, 3), True)])
+def test_only_the_door_in_front_of_you_opens_and_only_with_no_panel_open(where, panel_open):
     game = on_tile(quiet(new_game()), *where)
-    if panel:
+    if panel_open:
         game.open_panel("character_sheet")
     game.perform("game.enter_room", {"room_key": BAR_KEY})
     assert game.player_data["location"] == {"x": where[0], "y": where[1]}
@@ -93,7 +147,7 @@ def test_only_the_door_in_front_of_you_opens_and_only_with_no_panel_open(where, 
 
 def test_entering_a_room_from_inside_another_does_nothing():
     game = quiet(new_game())
-    game.enter_room(BAR_KEY)
+    game.perform("game.enter_room", {"room_key": BAR_KEY})
     assert game.player_data["location"] == QUARTERS_LOCATION
 
 
@@ -103,6 +157,14 @@ def test_a_locked_door_keeps_you_out():
     game.perform("game.enter_room", {"room_key": BAR_KEY})
     assert game.player_data["location"] == {"x": 0, "y": 3}
     assert message_texts(game) == ["The Bar door is locked."]
+
+
+def test_a_locked_door_does_not_keep_the_player_in():
+    game = new_game()
+    game.player_data["location"] = donut.location_from_key(MEDBAY_KEY)
+    game.ship_map[MEDBAY_KEY]["locked"] = True
+    game.perform("room.exit", {})
+    assert game.player_data["location"] == donut.location_from_tile(donut.ROOMS[MEDBAY_KEY].hallway)
 
 
 def test_save_and_exit_goes_home_unless_a_panel_is_open():
@@ -140,14 +202,19 @@ def test_a_button_without_a_handler_just_closes_the_choice():
     assert drain(game) == []
 
 
-@pytest.mark.parametrize("action, args", [("game.move", {}), ("game.enter_room", "not a dict"),
-                                          ("game.choose", "not a dict")])
+@pytest.mark.swallows_errors
+@pytest.mark.parametrize("action, args", [("game.move", {}), ("game.enter_room", "not a dict")])
 def test_unusable_arguments_are_refused(action, args):
     game = on_tile(quiet(new_game()), 0, 0)
-    if action == "game.choose":
-        game.ask("Pick", "?", [("OK", None, None)])
-        args = {"id": game.ui["choices"][0]["id"], "index": "first"}
     game.perform(action, args)
+    assert drain(game) == [{"title": "Error", "message": "That action could not be completed.", "kind": "error"}]
+
+
+@pytest.mark.swallows_errors
+def test_a_choice_index_that_is_not_a_number_is_refused():
+    game = on_tile(quiet(new_game()), 0, 0)
+    game.ask("Pick", "?", [("OK", None, None)])
+    game.perform("game.choose", {"id": game.ui["choices"][0]["id"], "index": "first"})
     assert drain(game) == [{"title": "Error", "message": "That action could not be completed.", "kind": "error"}]
 
 
@@ -162,39 +229,45 @@ def test_panels_stack_and_close():
     game = new_game()
     game.add_note("Woke up.")
     game.perform("game.character_sheet", {})
-    sheet = game.view()["panel"]
+    sheet = panel(game)
     assert (sheet["type"], sheet["title"], sheet["ctx"]["name"], sheet["ctx"]["notes_count"]) == (
         "character_sheet", "Character Sheet", "Ada", 1)
-    for action, panel in (("notes", "notes"), ("holdings", "holdings"), ("inventory", "inventory")):
+    for action, panel_type in (("notes", "notes"), ("holdings", "holdings"), ("inventory", "inventory")):
         game.perform(f"panel.{action}", {})
-        assert game.view()["panel"]["type"] == panel
+        assert panel(game)["type"] == panel_type
         game.perform("game.close_panel", {})
-    assert game.view()["panel"]["type"] == "character_sheet"
+    assert panel(game)["type"] == "character_sheet"
     game.perform("panel.notes", {})
-    assert [note["text"] for note in game.view()["panel"]["ctx"]["notes"]] == ["Woke up."]
-    game.perform("game.hands", {})
-    assert game.view()["panel"]["type"] == "hands"
+    assert [note["text"] for note in ctx(game)["notes"]] == ["Woke up."]
 
 
-def test_the_character_sheet_colours_damage_and_limbs():
+@pytest.mark.parametrize("opener", ["character_sheet", "duties", "pda", "hands"])
+def test_a_panel_asked_for_twice_opens_once(opener):
+    game = new_game(pda="left")
+    for _ in range(2):
+        game.perform(f"game.{opener}", {})
+    assert [opened["type"] for opened in game.ui["panels"]] == [opener]
+
+
+def test_the_character_sheet_tones_damage_and_limbs():
     game = new_game()
     game.player_data["damage"]["burn"] = 45
     game.player_data["limbs"]["left_leg"] = 30
     game.player_data["stock_holdings"] = {"NOVA": 3}
     game.perform("game.character_sheet", {})
-    ctx = game.view()["panel"]["ctx"]
-    assert ctx["damage"][0] == {"name": "Burn", "value": 45, "color": "orange", "effect": "Moderate"}
-    assert ctx["damage"][1]["effect"] is None
-    assert {"name": "Left Leg", "health": 30, "color": "red"} in ctx["limbs"]
-    assert ctx["damage_health"] == 85
-    assert ctx["holdings_count"] == 1
+    context = ctx(game)
+    assert context["damage"][0] == {"name": "Burn", "value": 45, "tone": "warn", "effect": "Moderate"}
+    assert context["damage"][1]["effect"] is None
+    assert {"name": "Left Leg", "health": 30, "tone": "bad"} in context["limbs"]
+    assert context["damage_health"] == 85
+    assert context["holdings_count"] == 1
     game.perform("panel.holdings", {})
-    assert game.view()["panel"]["ctx"] == {"holdings": [("NOVA", 3)]}
+    assert ctx(game) == {"holdings": [("NOVA", 3)]}
 
 
 def test_room_actions_wait_until_the_panels_are_closed():
     game = on_tile(quiet(new_game()), 0, 3)
-    game.enter_room(BAR_KEY)
+    game.perform("game.enter_room", {"room_key": BAR_KEY})
     game.open_panel("character_sheet")
     game.perform("room.exit", {})
     assert game.location_key() == BAR_KEY
@@ -206,8 +279,8 @@ def test_a_panel_with_nothing_left_to_show_closes_itself(monkeypatch):
     game.open_panel("character_sheet")
     game.open_panel("emptied")
     game.open_panel("not a panel")
-    assert game.view()["panel"]["type"] == "character_sheet"
-    assert [panel["type"] for panel in game.ui["panels"]] == ["character_sheet"]
+    assert panel(game)["type"] == "character_sheet"
+    assert [opened["type"] for opened in game.ui["panels"]] == ["character_sheet"]
 
 
 def with_broken_panel(monkeypatch, error):
@@ -223,12 +296,13 @@ def with_broken_panel(monkeypatch, error):
     return game
 
 
+@pytest.mark.swallows_errors
 @pytest.mark.parametrize("error", [KeyError, TypeError, ValueError, IndexError])
 def test_a_panel_that_cannot_be_drawn_closes_and_says_so_in_the_same_view(monkeypatch, caplog, error):
     game = with_broken_panel(monkeypatch, error)
     view = game.view()
     line = {"title": "Error", "message": "That screen could not be shown.", "kind": "error"}
-    assert (view["panel"]["type"], [panel["type"] for panel in game.ui["panels"]]) == (
+    assert (view["panel"]["type"], [opened["type"] for opened in game.ui["panels"]]) == (
         "character_sheet", ["character_sheet"])
     assert (drain(game), view["log"][0]["text"]) == ([line], line["message"])
     assert "Panel 'broken' could not be shown" in caplog.text
@@ -238,31 +312,44 @@ def test_a_panel_that_breaks_any_other_way_is_not_hidden(monkeypatch):
     game = with_broken_panel(monkeypatch, RuntimeError)
     with pytest.raises(RuntimeError):
         game.view()
-    assert [panel["type"] for panel in game.ui["panels"]] == ["character_sheet", "broken"]
+    assert [opened["type"] for opened in game.ui["panels"]] == ["character_sheet", "broken"]
 
 
 def at_the_jail_console(**game_options):
-    """A Security Guard with the jail panel open through the Security Station."""
     return open_station(in_room(SECURITY_KEY, "Security", "Security Guard", **game_options), "security_station",
                         "view_jail")
 
 
 def test_a_station_panel_closes_once_the_player_is_somewhere_else():
     game = at_the_jail_console()
-    assert game.view()["panel"]["type"] == "jail"
+    assert panel(game)["type"] == "jail"
     game.player_data["location"] = dict(QUIET_TILE)
-    assert (game.view()["panel"], game.ui["panels"]) == (None, [])
+    assert (panel(game), game.ui["panels"]) == (None, [])
 
 
-def test_the_pda_opened_over_a_station_panel_does_not_close_with_it():
-    game = at_the_jail_console(pda="left")
-    game.perform("game.pda", {})
+def test_a_station_question_is_withdrawn_once_the_player_is_somewhere_else():
+    game = in_room(BRIDGE_KEY, "Administration", "Captain")
+    game.player_data["game_clock"]["elapsed_seconds"] = SHUTTLE_LOCKOUT_SECONDS
+    open_station(game, "captain_station", "call_shuttle")
+    asked = game.view()["choice"]
+    assert asked["title"] == "Call Crew Shuttle"
+    game.player_data["location"] = dict(QUIET_TILE)
+    game.perform("game.choose", {"id": asked["id"], "index": 0})
+    assert (game.view()["choice"], game.player_data["round"]["shuttle"]["state"]) == (None, "idle")
+
+
+def test_a_question_asked_from_a_station_panel_is_withdrawn_with_the_station():
+    game = at_atmospherics_station("air_monitor")
+    air = gas_mix.total_moles(game.player_data["atmos"]["air"])
+    game.perform("panel.vent", {})
+    asked = game.view()["choice"]
+    assert asked["title"] == "Vent the Station"
     change_job(game, "Bartender")
-    assert game.view()["panel"]["type"] == "pda"
-    game.perform("game.close_panel", {})
-    assert game.view()["panel"] is None
+    game.perform("game.choose", {"id": asked["id"], "index": 0})
+    assert (game.view()["choice"], gas_mix.total_moles(game.player_data["atmos"]["air"])) == (None, air)
 
 
+@pytest.mark.swallows_errors
 def test_a_panel_opened_by_a_station_action_that_then_fails_is_still_the_stations(monkeypatch):
     def open_then_fail(game, state, args):
         game.open_panel("character_sheet")
@@ -271,16 +358,16 @@ def test_a_panel_opened_by_a_station_action_that_then_fails_is_still_the_station
     monkeypatch.setitem(ui_panels.PANEL_ACTIONS, ("jail", "open_then_fail"), open_then_fail)
     game = at_the_jail_console()
     game.perform("panel.open_then_fail", {})
-    assert game.view()["panel"]["type"] == "character_sheet"
+    assert panel(game)["type"] == "character_sheet"
     change_job(game, "Bartender")
-    assert game.view()["panel"] is None
+    assert panel(game) is None
 
 
 def test_replacing_and_closing_panels():
     game = new_game()
     game.replace_panel("notes")
     game.replace_panel("holdings")
-    assert [panel["type"] for panel in game.ui["panels"]] == ["holdings"]
+    assert [opened["type"] for opened in game.ui["panels"]] == ["holdings"]
     game.close_panel("notes")
     assert game.top_panel()["type"] == "holdings"
     game.close_panel("holdings")
@@ -310,6 +397,15 @@ def test_the_station_log_keeps_only_its_newest_lines():
     assert (len(log), log[0]["text"], log[-1]["text"]) == (main.MAX_LOG_LINES, "5", str(main.MAX_LOG_LINES + 4))
 
 
+def test_notes_keep_only_the_newest():
+    game = new_game()
+    for n in range(MAX_NOTES + 5):
+        game.add_note(f"note {n}")
+    kept = game.player_data["notes"]
+    assert len(kept) == MAX_NOTES
+    assert kept[-1]["text"] == f"note {MAX_NOTES + 4}"
+
+
 @pytest.mark.parametrize("note, noted", [
     ({}, []),
     ({"note": True}, ["Locked."]),
@@ -323,15 +419,22 @@ def test_a_log_line_leaves_a_note_only_when_asked_in_its_own_words_or_others(not
 
 def test_the_status_bar_shows_the_players_health():
     game = new_game()
-    assert (game.view()["status"]["health"], game.view()["status"]["health_color"]) == (100, "green")
+    assert (game.view()["status"]["health"], game.view()["status"]["health_tone"]) == (100, "ok")
     game.player_data["limbs"] = {limb: 30 for limb in game.player_data["limbs"]}
-    assert (game.view()["status"]["health"], game.view()["status"]["health_color"]) == (30, "red")
+    assert (game.view()["status"]["health"], game.view()["status"]["health_tone"]) == (30, "bad")
+
+
+def test_game_ticks_renders_and_saves_as_json():
+    game = tick_after(new_game(), 5)
+    assert game.player_data["game_clock"]["elapsed_seconds"] >= 5
+    view = game.view()
+    assert view["title"] == "Your Quarters"
+    assert view["redirect"] is None
+    json.dumps(game.to_save_data())
 
 
 def test_the_clock_waits_a_second_between_ticks():
-    game = new_game()
-    game.player_data["game_clock"]["last_real_time"] = time.time()
-    game.tick()
+    game = tick_after(new_game(), 0.5)
     assert game.player_data["game_clock"]["elapsed_seconds"] == 0
 
 
@@ -342,47 +445,6 @@ def test_the_shift_stands_still_while_nobody_is_playing(monkeypatch):
     tick_after(game, 24 * 60 * 60)
     assert game.player_data["game_clock"]["elapsed_seconds"] == 5.0
     assert game.player_data["credits"] == credits
-
-
-def power_after_a_minute(solar, mode, battery=50.0):
-    """The battery after a minute with the Combustion Engine stopped, the systems at mode's levels."""
-    game = new_game()
-    game.player_data["engine"]["running"] = False
-    power = game.player_data["station_power"]
-    power.update(solar_charging=solar, power_mode=mode, battery_level=battery,
-                 system_levels=dict(POWER_MODE_LEVELS[mode]))
-    tick_after(game)
-    return game, power["battery_level"]
-
-
-def test_solar_alone_holds_power_saving_and_emergency_and_loses_in_balanced_and_high():
-    assert power_after_a_minute(True, "low")[1] == pytest.approx(50 + 0.7 - 0.63, abs=0.01)
-    assert power_after_a_minute(True, "emergency")[1] == pytest.approx(50 + 0.7 - 0.64, abs=0.01)
-    assert power_after_a_minute(True, "balanced")[1] == pytest.approx(50 + 0.7 - 0.99, abs=0.01)
-    assert power_after_a_minute(True, "high")[1] == pytest.approx(50 + 0.7 - 1.30, abs=0.01)
-
-
-def test_without_solar_the_systems_drain_the_battery():
-    assert power_after_a_minute(False, "balanced")[1] == pytest.approx(50 - 0.99, abs=0.01)
-
-
-def test_falling_through_the_critical_level_warns_once():
-    game, level = power_after_a_minute(False, "balanced", battery=10.5)
-    assert 0 < level <= 10
-    assert reports(game) == ["Low Power Warning"]
-    assert message_texts(game) == [LOW_POWER_ALERT]
-    tick_after(game)
-    assert reports(game).count("Low Power Warning") == 1
-
-
-def test_running_the_battery_flat_is_an_outage():
-    game, level = power_after_a_minute(False, "balanced", battery=0.5)
-    assert level == 0
-    assert reports(game) == ["Power Outage"]
-    assert message_texts(game)[0] == POWER_OUTAGE_ALERT
-    assert game.player_data["notes"][-1]["text"].startswith("CRITICAL: Station suffered complete power failure")
-    tick_power(game, 600)
-    assert reports(game).count("Power Outage") == 1
 
 
 def test_failing_life_support_lets_the_air_run_down_then_warns_then_kills():
@@ -403,13 +465,29 @@ def test_failing_life_support_lets_the_air_run_down_then_warns_then_kills():
     assert game.ui["panels"] == []
 
 
+def test_a_player_revived_in_quarters_is_off_the_shuttle(monkeypatch):
+    game = suffocate(monkeypatch, board_shuttle(new_game()))
+    assert (game.location_key(), game.player_data["round"]["aboard"]) == (QUARTERS_KEY, False)
+
+
+def test_the_tick_that_ends_the_round_runs_nothing_after_it(monkeypatch):
+    ran = []
+    monkeypatch.setattr(main, "tick_engine", lambda game, delta: kill_player(game, "died in the first step"))
+    monkeypatch.setattr(main, "tick_power", lambda game, delta: ran.append("power"))
+    game = tick_after(new_game(mode=ANTAGONIST))
+    assert (round_over(game.player_data), ran) == (True, [])
+
+
+@pytest.mark.swallows_errors
 def test_a_failing_subsystem_does_not_stop_the_others(monkeypatch, caplog):
     def broken(*args):
         raise RuntimeError("alcohol is broken")
 
+    ran = []
     monkeypatch.setattr(main, "apply_alcohol_tick", broken)
-    game, level = power_after_a_minute(False, "balanced")
-    assert level == pytest.approx(49.01)
+    monkeypatch.setattr(main, "tick_rest", lambda game, delta: ran.append("rest"))
+    tick_after(new_game())
+    assert ran == ["rest"]
     assert "Master clock subsystem failed" in caplog.text
 
 
@@ -441,10 +519,10 @@ def test_a_location_off_the_map_goes_back_to_quarters():
 
 def test_arrest_and_release_move_the_player():
     game = on_tile(new_game(), 0, 0)
-    game.handle_player_arrest("Got you.", show_message=False)
+    jail.arrest_member(game.player_data, game=game, show_message=False)
     assert game.location_key() == SECURITY_KEY
-    assert game._messages == []
-    game.handle_player_release()
+    assert messages(game) == []
+    jail.release_member(game.player_data, game=game)
     assert game.player_data["location"] == jail.security_hallway_location()
     assert reports(game) == ["Released"]
 
@@ -452,7 +530,7 @@ def test_arrest_and_release_move_the_player():
 def test_a_jailed_player_cannot_walk():
     game = on_tile(new_game(), 0, 0)
     game.player_data.update(in_jail=True, jail_release_at_seconds=90)
-    game.move_direction("north")
+    step_north(game)
     assert game.player_data["location"] == {"x": 0, "y": 0}
     assert message_texts(game) == ["You are in jail. Time remaining: 1m 30s."]
 
@@ -461,7 +539,7 @@ def test_a_drunk_player_can_fall_and_get_hurt(monkeypatch):
     fix_random(monkeypatch, player_movement, roll=0.0)
     game = on_tile(quiet(new_game()), 0, 0)
     game.player_data["alcohol_percent"] = 30
-    game.move_direction("north")
+    step_north(game)
     assert game.player_data["location"] == {"x": 0, "y": 0}
     assert game.player_data["limbs"]["head"] == 95
     assert message_texts(game) == ["You stumble and fall hard!\n\nYour Head took 5% blunt damage and is now at 95%."]
@@ -471,7 +549,7 @@ def test_a_drunk_player_can_stumble_and_stay_put(monkeypatch):
     fix_random(monkeypatch, player_movement, roll=0.0)
     game = on_tile(quiet(new_game()), 0, 0)
     game.player_data["alcohol_percent"] = 10
-    game.move_direction("north")
+    step_north(game)
     assert game.player_data["location"] == {"x": 0, "y": 0}
     assert reports(game) == ["You Stumble"]
 
@@ -480,7 +558,7 @@ def test_a_drunk_player_who_keeps_their_feet_moves(monkeypatch):
     fix_random(monkeypatch, player_movement, roll=0.99)
     game = on_tile(quiet(new_game()), 0, 0)
     game.player_data["alcohol_percent"] = 30
-    game.move_direction("north")
+    step_north(game)
     assert game.player_data["location"] == {"x": 1, "y": 0}
 
 
@@ -492,14 +570,14 @@ def test_a_hallway_event_that_jails_the_player_ends_the_move(monkeypatch):
     game = on_tile(quiet(new_game()), 0, 0)
     passerby = game.station_crew[-1]
     passerby["location"] = {"x": 1, "y": 0}
-    game.move_direction("north")
+    step_north(game)
     assert reports(game) == []
 
 
 def meet(game, npc):
     """Put npc off duty on the tile north of the player at (0, 0), then step onto it."""
     npc.update(on_duty=False, room_visit_remaining=0, location={"x": 1, "y": 0})
-    on_tile(game, 0, 0).move_direction("north")
+    step_north(on_tile(game, 0, 0))
 
 
 def never_refuse(monkeypatch):
@@ -538,7 +616,7 @@ def test_a_guard_arrests_a_wanted_player_after_collecting_their_fine(monkeypatch
     guard = crew(game, "Security Guard")
     meet(game, guard)
     assert reports(game) == ["Fine Paid", "Arrested"]
-    assert game._messages[-1][1] == f"{guard['name']} stops you in the hall. You are under arrest!\nCharge: Theft"
+    assert last_message(game)[1] == f"{guard['name']} stops you in the hall. You are under arrest!\nCharge: Theft"
 
 
 def test_a_security_player_collects_a_passing_fine(monkeypatch):
@@ -558,6 +636,24 @@ def test_a_security_player_stops_a_wanted_passerby():
     meet(game, doctor)
     assert game.ui["choices"][0]["title"] == "Wanted Crew"
     assert reports(game) == []
+
+
+def test_a_wanted_passerby_just_passes_while_the_security_systems_are_down():
+    game = quiet(new_game("Security", "Security Guard"))
+    doctor = crew(game, "Doctor")
+    doctor.update(warrant=True, warrant_reason="Theft")
+    fault_system(game.player_data["station_power"], "security_systems")
+    meet(game, doctor)
+    assert (game.ui["choices"], message_texts(game)) == ([], [f"{doctor['name']} (Doctor) passes you in the hall."])
+
+
+def test_a_security_player_fines_and_stops_a_passerby_who_is_fined_and_wanted(monkeypatch):
+    never_refuse(monkeypatch)
+    game = quiet(new_game("Security", "Security Guard"))
+    doctor = crew(game, "Doctor")
+    doctor.update(fine_amount=50, fine_reason="Speeding", warrant=True, warrant_reason="Theft")
+    meet(game, doctor)
+    assert (reports(game), [choice["title"] for choice in game.ui["choices"]]) == (["Fine Paid"], ["Wanted Crew"])
 
 
 def test_a_security_player_scans_a_room_on_entry(monkeypatch):

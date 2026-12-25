@@ -22,22 +22,30 @@ from space_online.game.helper_methods.artifacts import (
     mark_analysed,
     run_test,
 )
-from space_online.game.helper_methods.errands import duty_by_id, finish_duty, open_duties
+from space_online.game.helper_methods.credits import pay_credits
+from space_online.game.helper_methods.errands import duty_by_id, finish_duty
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb
-from space_online.game.helper_methods.ui_panels import panel_action, register_panel
+from space_online.game.helper_methods.ui_panels import (
+    kept_number,
+    panel_action,
+    register_panel,
+    select_index,
+    typed_int,
+)
 from space_online.game.maps import donut
 from space_online.game.objects.items import (
     add_to_inventory,
     format_inventory_label,
+    item_at,
+    item_rows,
     remove_one_from_inventory,
     stack_into,
 )
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
-    npc_contact_widgets,
     room_action,
+    scientist_widgets,
     text_line,
 )
 
@@ -79,35 +87,20 @@ class Research(SpecialRoomBase):
         widgets = []
         if any(is_unknown_artifact(item) for item in self.player_data["inventory"]):
             widgets.append(button("Leave an Artifact on the Bench", "room.leave_artifact"))
-        widgets += npc_contact_widgets(
-            self.game,
-            "Scientist",
-            self.DOOR_KEY,
-            talk_label="Talk to Scientist",
-            talk_action="talk_to_scientist",
-            absent_flavor="The scientist is away from the lab.",
-        )
-        return widgets + self.back_to_station_menu()
+        return widgets + scientist_widgets(self)
 
-    def mode_buttons(self, mode):
-        if not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         if mode == "artifact_section":
             title = "Artifact Section"
             station = button(f"Artifact Bench ({len(self.player_data['research']['bench'])})", "room.show_bench")
         else:
             title, station = "Teleporter Room", button("Teleporter", "room.show_teleporter")
-        return [
-            text_line(title, style="title"),
-            station,
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
-        ]
+        return [text_line(title, style="title"), station]
 
-    @room_action
+    @room_action(npc="Scientist")
     def talk_to_scientist(self):
-        if available_npc(self.game, "Scientist", self.DOOR_KEY):
-            self.game.alert("Scientist", "The scientist waves you back from the bench. 'Don't touch that one. "
-                                         "Or that one.'")
+        self.game.alert("Scientist", "The scientist waves you back from the bench. 'Don't touch that one. "
+                                     "Or that one.'")
 
     @room_action
     def leave_artifact(self):
@@ -125,14 +118,14 @@ class Research(SpecialRoomBase):
         if player_data["job"] == "Scientist":
             self.game.alert("Research Lab", "You set the artifact down on the bench.")
             return
-        player_data["credits"] += FINDERS_FEE
+        pay_credits(player_data, FINDERS_FEE)
         self.game.alert("Research Lab", f"You set the artifact down on the bench. Central Command pays you a "
                                         f"finder's fee of {FINDERS_FEE} credits.",
                         note=f"Left an artifact at the Research Lab for a {FINDERS_FEE}-credit finder's fee.")
 
     @room_action(station="artifact_section")
     def show_bench(self):
-        self.game.open_panel("artifact_bench")
+        self.game.open_panel("artifact_bench", device=next(iter(DEVICES)), strength=1)
 
     @room_action(station="teleporter_room")
     def show_teleporter(self):
@@ -155,8 +148,8 @@ def artifact_bench_panel(game, state):
                       for index, item in enumerate(bench)],
         "selected": state.get("selected") if artifact else None,
         "devices": list(DEVICES.items()),
-        "device": state.get("device", next(iter(DEVICES))),
-        "strength": state.get("strength", 1),
+        "device": state["device"],
+        "strength": state["strength"],
         "max_strength": MAX_STRENGTH,
         "kinds": [(kind, details["name"]) for kind, details in ARTIFACT_KINDS.items()],
         "result": state.get("result", "Pick an artifact, a device and a strength, and run a test."),
@@ -166,7 +159,7 @@ def artifact_bench_panel(game, state):
 
 @panel_action("artifact_bench")
 def select_artifact(game, state, args):
-    state["selected"] = int(args["index"])
+    select_index(game, state, args)
     state.pop("result", None)
 
 
@@ -187,8 +180,7 @@ def test(game, state, args):
     if artifact is None:
         state["result"] = "Pick an artifact from the bench first."
         return
-    device = state.get("device", next(iter(DEVICES)))
-    strength = state.get("strength", 1)
+    device, strength = state["device"], state["strength"]
     outcome, seen = run_test(artifact, device, strength)
     state["result"] = f"{DEVICES[device]} at {strength}: {seen}"
     if outcome == "overload":
@@ -221,7 +213,7 @@ def file_analysis(game, state, args):
     note = f"Analysed a {artifact['name']} for {ANALYSIS_REWARD} credits."
     message = f"Central Command accepts your analysis of the {artifact['name']} and pays you {ANALYSIS_REWARD} credits."
     own_duty = details.get("duty")
-    duty = duty_by_id(player_data, own_duty) if own_duty else next(iter(open_duties(player_data, ("analyse",))), None)
+    duty = duty_by_id(player_data, own_duty) if own_duty else None
     if duty is not None:
         finish_duty(game, duty, note, message, ANALYSIS_REWARD)
         return
@@ -231,7 +223,7 @@ def file_analysis(game, state, args):
         note = f"Analysed a {artifact['name']} late, for {reward} credits."
         message = (f"Central Command accepts your late analysis of the {artifact['name']} and pays you {reward} "
                    "credits, half the usual, as its duty was missed.")
-    player_data["credits"] += reward
+    pay_credits(player_data, reward)
     game.alert("Artifact Bench", message, note=note)
 
 
@@ -239,19 +231,25 @@ def _log(state, line):
     state["log"] = ([line] + state.get("log", []))[:MAX_TELE_LOG]
 
 
-def _console_numbers(state, args):
-    """The whole numbers typed into the console's X and Y, or None (with a line in the log) when they aren't."""
-    try:
-        return int(str(args.get("x", "")).strip()), int(str(args.get("y", "")).strip())
-    except ValueError:
+def _console_numbers(game, state, args):
+    """The whole numbers typed into the console's X and Y, or None (with a line in the log) when they aren't whole
+    numbers. What was typed stays in its fields, and the item chosen for the pad stays chosen while it is still
+    the item lying there."""
+    state["x"], state["y"] = kept_number(args, "x"), kept_number(args, "y")
+    index = typed_int(args, "item")
+    item = item_at(game, index)
+    state["pad"] = item and {"index": index, "id": item["id"]}
+    numbers = typed_int(args, "x"), typed_int(args, "y")
+    if None in numbers:
         _log(state, "The console wants a whole number for X and for Y.")
         return None
+    return numbers
 
 
 def _target(game, state, args):
     """(console numbers, map key of the tile they come out on) for a teleporter action, or None when the numbers
     are no good or there is no floor there."""
-    numbers = _console_numbers(state, args)
+    numbers = _console_numbers(game, state, args)
     if numbers is None:
         return None
     key = _tile_key(station_coordinates(game.player_data["research"]["tele"], *numbers))
@@ -263,23 +261,19 @@ def _target(game, state, args):
 
 @register_panel("teleporter", "Teleporter")
 def teleporter_panel(game, state):
+    pad = state.get("pad")
     return {
         "x": state.get("x", ""),
         "y": state.get("y", ""),
         "log": state.get("log", []),
         "rooms": [{"name": room.name, **donut.location_from_key(key)} for key, room in donut.ROOMS.items()],
-        "pad_items": [{"index": index, "label": format_inventory_label(item)}
-                      for index, item in enumerate(game.player_data["inventory"])],
+        "pad_items": item_rows(game),
+        "pad_item": pad["index"] if pad and item_at(game, pad["index"], pad["id"]) else None,
     }
-
-
-def _remember(state, args):
-    state["x"], state["y"] = str(args.get("x", ""))[:8], str(args.get("y", ""))[:8]
 
 
 @panel_action("teleporter")
 def scan(game, state, args):
-    _remember(state, args)
     target = _target(game, state, args)
     if target is not None:
         (x, y), key = target
@@ -289,8 +283,7 @@ def scan(game, state, args):
 @panel_action("teleporter")
 def beacon(game, state, args):
     """Send the test beacon, which reports the station coordinates it came out at and is pulled straight back."""
-    _remember(state, args)
-    numbers = _console_numbers(state, args)
+    numbers = _console_numbers(game, state, args)
     if numbers is None:
         return
     north, east = station_coordinates(game.player_data["research"]["tele"], *numbers)
@@ -299,21 +292,18 @@ def beacon(game, state, args):
 
 @panel_action("teleporter")
 def send_me(game, state, args):
-    _remember(state, args)
     target = _target(game, state, args)
     if target is None:
         return
     _, key = target
     name = game.ship_map[key]["name"]
-    game.player_data["location"] = donut.location_from_key(key)
-    game.reset_view()
+    game.place_player(donut.location_from_key(key))
     game.alert("Teleporter", f"The lab folds away, and you are standing in the {name}.",
                note=f"Teleported to the {name}.")
 
 
 @panel_action("teleporter")
 def send_item(game, state, args):
-    _remember(state, args)
     target = _target(game, state, args)
     if target is None:
         return
@@ -330,7 +320,6 @@ def send_item(game, state, args):
 @panel_action("teleporter")
 def receive(game, state, args):
     """Bring back everything lying on the floor at the target."""
-    _remember(state, args)
     target = _target(game, state, args)
     if target is None:
         return

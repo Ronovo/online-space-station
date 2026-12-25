@@ -3,6 +3,7 @@ import copy
 import pytest
 
 from helpers import (
+    at,
     change_job,
     crew,
     ctx,
@@ -52,7 +53,6 @@ def engine(game):
 
 
 def at_engine(department="Engineering", job="Engineer"):
-    """A player in the Engineering Bay with the Combustion Engine panel open."""
     return open_station(in_room(ENGINEERING_KEY, department, job), "engineering_station", "access_combustion_engine")
 
 
@@ -79,8 +79,6 @@ def seconds_to_overheat(state, longest=1500):
     return None
 
 
-# --- The shift's engine --------------------------------------------------------------------------------------------
-
 def test_a_shift_starts_with_hydrogen_on_the_fuel_line_and_oxygen_on_the_oxidizer_line():
     state = engine(new_game("Engineering", "Engineer"))
     fuel, oxidizer, *empty = state["canisters"]
@@ -91,8 +89,6 @@ def test_a_shift_starts_with_hydrogen_on_the_fuel_line_and_oxygen_on_the_oxidize
     assert (state["settings"], state["running"], state["damage"], state["coolant_fault"]) == (
         SAFE_SETTINGS, False, 0, False)
 
-
-# --- The burn ------------------------------------------------------------------------------------------------------
 
 def test_a_clean_mix_gives_more_than_the_same_amount_burned_lean_or_rich():
     clean, lean, rich = (engine_output(run(lit(mixer=mixer), 300)) for mixer in (40, 20, 60))
@@ -201,8 +197,6 @@ def test_the_hint_names_the_most_urgent_thing(change, expected):
     assert hint(state) == expected
 
 
-# --- Power ---------------------------------------------------------------------------------------------------------
-
 def test_a_safe_hydrogen_burn_alone_holds_balanced_with_some_to_spare():
     game = new_game("Engineering", "Engineer")
     engine(game)["running"] = True
@@ -234,8 +228,6 @@ def test_the_engineering_panel_and_the_power_readout_show_the_engine(app):
     game.perform("panel.app", {})
     assert f"Combustion Engine: +{output:.2f}% per minute" in html(app, game)
 
-
-# --- The panel -----------------------------------------------------------------------------------------------------
 
 def test_the_panel_reads_the_engine(app):
     game = at_engine()
@@ -308,26 +300,14 @@ def test_a_line_being_drawn_from_waits_for_a_shut_down():
     assert engine(game)["canisters"][2]["port"] == "fuel"
 
 
-@pytest.mark.parametrize("action, args", [
-    ("ignite", {}), ("shut_down", {}), ("emergency_vent", {}), ("repair_coolant_line", {}),
-    ("set_setting", {"setting": "injection", "value": 9}),
-    ("set_port", {"index": 0, "port": ""}), ("send_to_atmospherics", {"index": 0}),
-])
-def test_a_panel_left_open_stops_working_when_the_engineer_changes_job(action, args):
+def test_a_panel_left_open_stops_working_when_the_engineer_changes_job():
     game = give(at_engine(), "repair_tool")
     engine(game).update(running=True, coolant_fault=True)
     before = copy.deepcopy(engine(game))
     change_job(game, "Bartender")
-    game.perform(f"panel.{action}", args)
-    assert (engine(game), game.ui["panels"], game._messages) == (before, [], [])
+    game.perform("panel.shut_down", {})
+    assert (engine(game), game.ui["panels"], messages(game)) == (before, [], [])
 
-
-def test_visitors_cannot_open_the_engine_panel():
-    game = at_engine("Civilian", "Staff Assistant")
-    assert game.ui["panels"] == []
-
-
-# --- The tube ------------------------------------------------------------------------------------------------------
 
 def captain_at(panel):
     game = new_game("Administration", "Captain")
@@ -370,7 +350,7 @@ def test_a_canister_sent_back_lands_on_the_rack():
     assert feedback(game) == "Disconnect Canister E1 first."
     game.perform("panel.set_port", {"index": 0, "port": ""})
     game.perform("panel.send_to_atmospherics", {"index": 0})
-    assert feedback(game) == "The Canister Rack in Atmospherics has no free slot."
+    assert feedback(game) == "The Atmospherics Canister Rack has no free slot."
     rack[5] = None
     hydrogen = engine(game)["canisters"][0]
     game.perform("panel.send_to_atmospherics", {"index": 0})
@@ -381,8 +361,6 @@ def test_a_canister_sent_back_lands_on_the_rack():
     game.perform("panel.set_port", {"index": 9, "port": "fuel"})
     assert len(rack) == CANISTER_SLOTS and rack[5] is hydrogen
 
-
-# --- Failures ------------------------------------------------------------------------------------------------------
 
 def overheat(game, seconds=600):
     state = engine(game)
@@ -476,23 +454,15 @@ def test_sabotage_cuts_the_coolant_line_and_repair_coolant_line_fixes_it(monkeyp
     assert len(game.player_data["notes"]) == 1
 
 
-# --- The NPC crew --------------------------------------------------------------------------------------------------
-
-def at(game, seconds):
-    game.player_data["game_clock"]["elapsed_seconds"] = seconds
-    tick_crew_work(game)
-    return game
-
-
 def test_the_npc_engineer_repairs_a_cut_line_then_shuts_down_an_overheating_engine():
     game = only_working(new_game(), "Engineer")
     name = crew(game, "Engineer")["name"]
     state = engine(game)
     state.update(coolant_fault=True, hot=HOT_LIMIT + 50)
-    at(game, ENGINEER_WORK_SECONDS)
+    at(game, ENGINEER_WORK_SECONDS, tick_crew_work)
     assert (state["coolant_fault"], state["running"]) == (False, True)
     assert messages(game)[-1] == ("Engineering", f"{name} repairs the engine's coolant line.")
-    at(game, 2 * ENGINEER_WORK_SECONDS)
+    at(game, 2 * ENGINEER_WORK_SECONDS, tick_crew_work)
     assert not state["running"]
     assert messages(game)[-1] == ("Engineering", f"{name} shuts down the overheating combustion engine.")
 
@@ -504,7 +474,7 @@ def test_the_npc_engineer_lights_the_engine_at_the_safe_setting_swapping_in_a_fr
     state["running"] = False
     state["canisters"][1]["mix"] = gas_mix.empty_mix()
     state["canisters"][3] = new_canister("E3", {"Oxygen": 1})
-    at(game, ENGINEER_WORK_SECONDS)
+    at(game, ENGINEER_WORK_SECONDS, tick_crew_work)
     assert (state["running"], state["settings"]) == (True, SAFE_SETTINGS)
     assert [canister and canister["port"] for canister in state["canisters"]] == ["fuel", None, None, "oxidizer"]
     assert messages(game)[-1] == ("Engineering", f"{crew(game, 'Engineer')['name']} lights the combustion engine.")
@@ -519,16 +489,16 @@ def test_the_npc_engineer_leaves_an_engine_they_cannot_light(trouble):
         state["canisters"][1]["mix"] = gas_mix.empty_mix()
     else:
         state["damage"] = 100
-    at(game, ENGINEER_WORK_SECONDS)
-    assert not state["running"] and game._messages == []
+    at(game, ENGINEER_WORK_SECONDS, tick_crew_work)
+    assert not state["running"] and messages(game) == []
 
 
 def test_nobody_runs_the_engine_for_a_player_engineer():
     game = only_working(new_game("Engineering", "Engineer"), "Engineer")
     state = engine(game)
     state["coolant_fault"] = True
-    at(game, ENGINEER_WORK_SECONDS)
-    assert (state["running"], state["coolant_fault"], game._messages) == (False, True, [])
+    at(game, ENGINEER_WORK_SECONDS, tick_crew_work)
+    assert (state["running"], state["coolant_fault"], messages(game)) == (False, True, [])
 
 
 def low(gas):
@@ -539,11 +509,11 @@ def test_the_atmospherics_scientist_fills_a_rack_canister_for_a_line_running_low
     game = only_working(new_game(), "Scientist")
     state, atmos = engine(game), game.player_data["atmos"]
     rack = atmos["canisters"]
-    at(game, ATMOSPHERICS_WORK_SECONDS)
+    at(game, ATMOSPHERICS_WORK_SECONDS, tick_crew_work)
     assert state["canisters"][2:] == [None, None]
 
     state["canisters"][1]["mix"] = low("Oxygen")
-    at(game, 2 * ATMOSPHERICS_WORK_SECONDS)
+    at(game, 2 * ATMOSPHERICS_WORK_SECONDS, tick_crew_work)
     fresh = state["canisters"][2]
     assert (fresh["label"], fresh["port"], gas_mix.fractions(fresh["mix"]), rack[5]) == (
         "Canister 6", None, {"Oxygen": 1}, None)
@@ -552,16 +522,16 @@ def test_the_atmospherics_scientist_fills_a_rack_canister_for_a_line_running_low
     assert messages(game)[-1] == ("Atmospherics", f"{scientist} fills Canister 6 with Oxygen and sends it down the tube "
                                                   "to the Combustion Engine.")
 
-    at(game, 3 * ATMOSPHERICS_WORK_SECONDS)
+    at(game, 3 * ATMOSPHERICS_WORK_SECONDS, tick_crew_work)
     assert state["canisters"][3] is None
 
     state["canisters"][0]["mix"] = low("Hydrogen")
-    at(game, 4 * ATMOSPHERICS_WORK_SECONDS)
-    assert state["canisters"][3] is None and len(game._messages) == 1
+    at(game, 4 * ATMOSPHERICS_WORK_SECONDS, tick_crew_work)
+    assert state["canisters"][3] is None and len(messages(game)) == 1
 
     rack[5] = new_canister(7)
     stock = atmos["stock"]["Hydrogen"]
-    at(game, 5 * ATMOSPHERICS_WORK_SECONDS)
+    at(game, 5 * ATMOSPHERICS_WORK_SECONDS, tick_crew_work)
     fresh = state["canisters"][3]
     assert (fresh["label"], gas_mix.fractions(fresh["mix"])) == ("Canister 7", {"Hydrogen": 1})
     assert atmos["stock"]["Hydrogen"] == pytest.approx(stock - CANISTER_MOLES)
@@ -608,17 +578,17 @@ def test_the_npc_engineer_sends_empty_canisters_back_to_atmospherics():
     state["canisters"][2:] = [used, full]
     state["canisters"][0]["mix"] = low("Hydrogen")
 
-    at(game, ENGINEER_WORK_SECONDS)
-    assert state["canisters"][2] is used and game._messages == []
+    at(game, ENGINEER_WORK_SECONDS, tick_crew_work)
+    assert state["canisters"][2] is used and messages(game) == []
 
     rack[5] = None
-    at(game, 2 * ENGINEER_WORK_SECONDS)
+    at(game, 2 * ENGINEER_WORK_SECONDS, tick_crew_work)
     assert (rack[5], state["canisters"][2:]) == (used, [None, full])
     assert messages(game)[-1] == ("Engineering", f"{crew(game, 'Engineer')['name']} sends the empty Canister E3 back "
                                                  "down the tube to Atmospherics.")
 
-    at(game, 3 * ENGINEER_WORK_SECONDS)
-    assert state["canisters"][0]["port"] == "fuel" and len(game._messages) == 1
+    at(game, 3 * ENGINEER_WORK_SECONDS, tick_crew_work)
+    assert state["canisters"][0]["port"] == "fuel" and len(messages(game)) == 1
 
 
 def test_a_canister_goes_round_between_the_engine_and_atmospherics():

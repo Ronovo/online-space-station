@@ -6,23 +6,26 @@ from space_online.game.helper_methods.oxygen_helper import (
     LIFE_SUPPORT_DAMAGE_BEGIN_MESSAGE,
     LIFE_SUPPORT_DAMAGE_BEGIN_TITLE,
     OXYGEN_DEPLETION_ANNOUNCEMENT_TEXT,
+    OXYGEN_DEPLETION_FOLLOWUP_MESSAGE,
+    OXYGEN_DEPLETION_FOLLOWUP_TITLE,
+    OXYGEN_DEPLETION_MODAL_BODY,
     life_support_entering_damage_range,
 )
 from space_online.game.helper_methods.power_constants import (
     BALANCED_SYSTEM_LEVELS,
     BATTERY_CRITICAL,
     LOW_POWER_ALERT,
-    LOW_POWER_SYSTEM_LEVELS,
     POWER_OUTAGE_ALERT,
+    SYSTEM_NAMES,
     calculate_discharge,
     calculate_solar_charge,
-    system_name,
 )
+from space_online.game.helper_methods.ui_panels import panel_action, register_panel
 
 POWER_MODE_LEVELS = {
     "balanced": BALANCED_SYSTEM_LEVELS,
     "high": {"life_support": 10, "hallway_lighting": 10, "security_systems": 10, "communication_array": 10},
-    "low": LOW_POWER_SYSTEM_LEVELS,
+    "low": {"life_support": 7, "hallway_lighting": 3, "security_systems": 5, "communication_array": 2},
     "emergency": {"life_support": 10, "hallway_lighting": 1, "security_systems": 3, "communication_array": 1},
 }
 
@@ -34,10 +37,20 @@ def switch_solar(station_power, on):
     return changed
 
 
+def power_up_blocked(station_power, system_key):
+    """Why system_key can't be given power, as an alert's (title, message), or None when it can: life support can't
+    run on a dead battery, and a faulted system stays off until it is repaired."""
+    if system_key == "life_support" and station_power["battery_level"] <= 0:
+        return "No Power", "The battery is dead. Life support can't run until it has some charge."
+    if system_key in station_power["faults"]:
+        return "System Fault", f"{SYSTEM_NAMES[system_key]} is faulted. Repair it before powering it back up."
+    return None
+
+
 def set_system_level(game, system_key, value):
     """Set a system's power level and apply life-support side effects."""
     levels = game.player_data["station_power"]["system_levels"]
-    previous_value = levels.get(system_key, 10)
+    previous_value = levels[system_key]
     levels[system_key] = value
 
     if system_key == "life_support":
@@ -59,11 +72,10 @@ def apply_power_mode(game, mode):
     power.update(power_mode=mode, dimmed_from=None)
     changed = []
     for system_key, value in POWER_MODE_LEVELS[mode].items():
-        dead = system_key == "life_support" and power["battery_level"] <= 0
         before = power["system_levels"][system_key]
-        if system_key not in power["faults"] and not dead and before != value:
+        if before != value and not power_up_blocked(power, system_key):
             set_system_level(game, system_key, value)
-            changed.append(f"{system_name(system_key)} {before} to {value}")
+            changed.append(f"{SYSTEM_NAMES[system_key]} {before} to {value}")
     return changed
 
 
@@ -75,8 +87,7 @@ def repair_system(game, system_key):
 
 
 def announce_oxygen_depletion(game):
-    """Announce oxygen depletion to all crew when life support is set to 0"""
-    if game.ui.get("announcement_active"):
+    if game.ui["announcement_active"]:
         return
 
     game.player_data.setdefault("announcements", []).append({
@@ -85,6 +96,18 @@ def announce_oxygen_depletion(game):
     })
     game.ui["announcement_active"] = True
     game.open_panel("oxygen_announcement", gate=None)
+
+
+@register_panel("oxygen_announcement", "STATION-WIDE EMERGENCY ANNOUNCEMENT", close_label=None)
+def oxygen_announcement_panel(game, state):
+    return {"body": OXYGEN_DEPLETION_MODAL_BODY}
+
+
+@panel_action("oxygen_announcement")
+def acknowledge(game, state, args):
+    game.ui["announcement_active"] = False
+    game.close_panel("oxygen_announcement")
+    game.alert(OXYGEN_DEPLETION_FOLLOWUP_TITLE, OXYGEN_DEPLETION_FOLLOWUP_MESSAGE, kind="warning")
 
 
 def tick_power(game, delta_seconds):

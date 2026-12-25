@@ -9,14 +9,15 @@ from space_online.game.helper_methods.atmos import (
     CHAMBER,
     HEATER_RANGE,
     PORTS,
+    burst_canister_if_over,
     burst_chamber_if_over,
-    burst_if_over,
+    canister_at,
     connect,
     dispense_into,
     light_chamber,
-    move_canister,
     port_canister,
     poured,
+    send_down_tube,
 )
 from space_online.game.helper_methods.station_air import (
     TANK_FULL,
@@ -42,15 +43,16 @@ from space_online.game.objects.items import (
     add_to_inventory,
     format_inventory_label,
     get_item_definition,
+    item_at,
+    item_rows,
     tank_readout,
 )
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
     issue_gear,
-    npc_contact_widgets,
     room_action,
+    scientist_widgets,
     text_line,
 )
 
@@ -72,19 +74,9 @@ class Atmospherics(SpecialRoomBase):
     CONTACT_POSTS = {"Scientist": DOOR_KEY}
 
     def room_options(self):
-        widgets = npc_contact_widgets(
-            self.game,
-            "Scientist",
-            self.DOOR_KEY,
-            talk_label="Talk to Scientist",
-            talk_action="talk_to_scientist",
-            absent_flavor="The scientist is away from the lab.",
-        )
-        return widgets + self.back_to_station_menu()
+        return scientist_widgets(self)
 
-    def mode_buttons(self, mode):
-        if mode != "atmospherics_station" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         return [
             text_line("Atmospherics Station Controls", style="title"),
             button("Canister Rack", "room.show_canister_rack"),
@@ -94,14 +86,12 @@ class Atmospherics(SpecialRoomBase):
             button("Air Monitor", "room.show_air_monitor"),
             button("Tank Rack", "room.take_tanks"),
             button("Test Range", "room.show_test_range"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
         ]
 
-    @room_action
+    @room_action(npc="Scientist")
     def talk_to_scientist(self):
-        if available_npc(self.game, "Scientist", self.DOOR_KEY):
-            self.game.alert("Scientist", "The scientist taps a pressure gauge. 'Mind the plasma canister. And the "
-                                         "chamber. And the vents.'")
+        self.game.alert("Scientist", "The scientist taps a pressure gauge. 'Mind the plasma canister. And the "
+                                     "chamber. And the vents.'")
 
     @room_action(station="atmospherics_station")
     def show_canister_rack(self):
@@ -146,9 +136,7 @@ def _atmos(game):
 
 
 def _canister(game, index):
-    """The canister in slot `index`, or None for an empty slot or no slot."""
-    canisters = _atmos(game)["canisters"]
-    return canisters[index] if index is not None and 0 <= index < len(canisters) else None
+    return canister_at(_atmos(game)["canisters"], index)
 
 
 def _gauge(canister):
@@ -181,11 +169,7 @@ def _over_rating(into, source, amount, spec):
 
 def _tank(game, state):
     """The carried Gas Tank picked on the panel, or None."""
-    inventory = game.player_data["inventory"]
-    index = state.get("tank")
-    if index is None or not 0 <= index < len(inventory) or inventory[index].get("id") != GAS_TANK_ID:
-        return None
-    return inventory[index]
+    return item_at(game, state.get("tank"), GAS_TANK_ID)
 
 
 @register_panel("canister_rack", "Canister Rack")
@@ -207,8 +191,8 @@ def canister_rack_panel(game, state):
         "target": state.get("target"),
         "amount": _amount(state, "amount", moles),
         "max_amount": moles,
-        "tanks": [{"index": index, "label": f"{format_inventory_label(item)}: {tank_readout(item)}"}
-                  for index, item in enumerate(game.player_data["inventory"]) if item.get("id") == GAS_TANK_ID],
+        "tanks": item_rows(game, lambda item: item["id"] == GAS_TANK_ID,
+                           lambda tank: f"{format_inventory_label(tank)}: {tank_readout(tank)}"),
         "tank": state.get("tank") if tank else None,
         "tank_amount": _amount(state, "tank_amount", TANK_FILL_MAX),
         "tank_max": TANK_FILL_MAX,
@@ -221,7 +205,7 @@ def canister_rack_panel(game, state):
 def _selected_canister(game, state):
     canister = _canister(game, state.get("selected"))
     if canister is None:
-        set_feedback(state, "Pick a canister on the rack first.", "orange")
+        set_feedback(state, "Pick a canister on the rack first.", "warn")
     return canister
 
 
@@ -249,12 +233,11 @@ def transfer(game, state, args):
     if canister is None:
         return
     if target is None or target is canister:
-        set_feedback(state, "Pick a canister to transfer into.", "orange")
+        set_feedback(state, "Pick a canister to transfer into.", "warn")
         return
-    moved = gas_mix.take(canister["mix"], state.get("amount", 0))
-    gas_mix.merge(target["mix"], moved)
+    moved = gas_mix.move(canister["mix"], target["mix"], state.get("amount", 0))
     set_feedback(state, f"Moved {gas_mix.total_moles(moved):.0f} mol from {canister['label']} to {target['label']}.")
-    burst_if_over(game, target, CANISTER, target["label"])
+    burst_canister_if_over(game, target)
 
 
 @panel_action("canister_rack")
@@ -273,7 +256,7 @@ def _canister_and_tank(game, state):
         return None, None
     tank = _tank(game, state)
     if tank is None:
-        set_feedback(state, "Pick a Gas Tank you are carrying. The tank rack hands out empty ones.", "orange")
+        set_feedback(state, "Pick a Gas Tank you are carrying. The tank rack hands out empty ones.", "warn")
     return canister, tank
 
 
@@ -285,9 +268,9 @@ def fill_tank(game, state, args):
     contents = tank["attributes"]["contents"]
     amount = _amount(state, "tank_amount", TANK_FILL_MAX)
     if _over_rating(contents, canister["mix"], amount, GAS_TANK):
-        set_feedback(state, f"That would take the tank past its rated {GAS_TANK['rated']} kPa.", "orange")
+        set_feedback(state, f"That would take the tank past its rated {GAS_TANK['rated']} kPa.", "warn")
         return
-    gas_mix.merge(contents, gas_mix.take(canister["mix"], amount))
+    gas_mix.move(canister["mix"], contents, amount)
     set_feedback(state, f"The tank reads {tank_readout(tank)}.")
 
 
@@ -296,9 +279,9 @@ def empty_tank(game, state, args):
     canister, tank = _canister_and_tank(game, state)
     if tank is None:
         return
-    gas_mix.merge(canister["mix"], gas_mix.take(tank["attributes"]["contents"], float("inf")))
+    gas_mix.move(tank["attributes"]["contents"], canister["mix"])
     set_feedback(state, f"You empty the tank into {canister['label']}.")
-    burst_if_over(game, canister, CANISTER, canister["label"])
+    burst_canister_if_over(game, canister)
 
 
 @panel_action("canister_rack")
@@ -314,19 +297,10 @@ def vent_canister(game, state, args):
 @panel_action("canister_rack")
 def send_to_engineering(game, state, args):
     canister = _selected_canister(game, state)
-    if canister is None:
-        return
-    if canister["port"]:
-        set_feedback(state, f"Disconnect {canister['label']} first.", "orange")
-        return
-    free = move_canister(_atmos(game)["canisters"], state["selected"], game.player_data["engine"]["canisters"])
-    if free is None:
-        set_feedback(state, "The Combustion Engine's canister bay has no free slot.", "orange")
-        return
-    state.pop("selected")
-    message = f"{canister['label']} goes down the tube into slot {free + 1} of the Combustion Engine's canister bay."
-    game.add_note(message)
-    set_feedback(state, message)
+    if canister is not None and send_down_tube(game, state, _atmos(game)["canisters"], state["selected"],
+                                               game.player_data["engine"]["canisters"],
+                                               "the Combustion Engine's canister bay"):
+        state.pop("selected")
 
 
 @panel_action("canister_rack")
@@ -364,12 +338,18 @@ def toggle_heater(game, state, args):
     set_feedback(state, f"The heater/freezer works {canister['label']} toward {canister['thermo']['target']} K.")
 
 
+def _dispense_top(game, gas):
+    """The most of gas the dispenser gives at once: a canister's worth, or what is left of a dangerous gas."""
+    stock = _atmos(game)["stock"]
+    return min(DISPENSE_MAX, stock[gas]) if gas in stock else DISPENSE_MAX
+
+
 @register_panel("gas_dispenser", "Gas Dispenser")
 def gas_dispenser_panel(game, state):
     gas = state.get("gas", next(iter(GASES)))
     canister = _canister(game, state.get("canister"))
     stock = _atmos(game)["stock"]
-    top = min(DISPENSE_MAX, stock[gas]) if gas in stock else DISPENSE_MAX
+    top = _dispense_top(game, gas)
     amount = _amount(state, "amount", top)
     return {
         "gases": [{"name": name, "label": f"{name} ({stock[name]:.0f} mol left)" if name in stock else name}
@@ -408,24 +388,24 @@ def dispense(game, state, args):
     shift's stock and stop when it is gone, and nothing goes past the canister's rated pressure."""
     gas = state.get("gas", next(iter(GASES)))
     canister = _canister(game, state.get("canister"))
-    amount = state.get("amount", 0)
-    stock = _atmos(game)["stock"]
+    top = _dispense_top(game, gas)
+    amount = _amount(state, "amount", top)
     if canister is None:
-        set_feedback(state, "Pick a canister to fill.", "orange")
+        set_feedback(state, "Pick a canister to fill.", "warn")
+        return
+    if top <= 0:
+        set_feedback(state, f"No {gas} is left this shift.", "warn")
         return
     if amount <= 0:
-        set_feedback(state, "Set an amount to dispense.", "orange")
+        set_feedback(state, "Set an amount to dispense.", "warn")
         return
-    if gas in stock and amount > stock[gas]:
-        set_feedback(state, f"Only {stock[gas]:.0f} mol of {gas} is left this shift.", "orange")
-        return
-    gas_in = gas_mix.mix_of({gas: 1}, amount, ROOM_TEMP)
-    if gas_mix.pressure(poured(canister["mix"], gas_in), CANISTER["volume"]) > CANISTER["rated"]:
-        set_feedback(state, f"That would take {canister['label']} past its rated {CANISTER['rated']} kPa.", "orange")
+    if _over_rating(canister["mix"], gas_mix.mix_of({gas: 1}, amount, ROOM_TEMP), amount, CANISTER):
+        set_feedback(state, f"That would take {canister['label']} past its rated {CANISTER['rated']} kPa.", "warn")
         return
     dispense_into(_atmos(game), canister, gas, amount)
-    game.add_note(f"Dispensed {amount} mol of {gas} into {canister['label']}.")
-    set_feedback(state, f"Dispensed {amount} mol of {gas} into {canister['label']}.")
+    message = f"Dispensed {amount} mol of {gas} into {canister['label']}."
+    game.add_note(message)
+    set_feedback(state, message)
 
 
 @register_panel("combustion_chamber", "Combustion Chamber")
@@ -455,10 +435,9 @@ def set_inject_amount(game, state, args):
 def inject(game, state, args):
     inlet = port_canister(_atmos(game), "chamber")
     if inlet is None:
-        set_feedback(state, f"Connect a canister to the {PORTS['chamber']} at the Canister Rack first.", "orange")
+        set_feedback(state, f"Connect a canister to the {PORTS['chamber']} at the Canister Rack first.", "warn")
         return
-    moved = gas_mix.take(inlet["mix"], state.get("amount", 0))
-    gas_mix.merge(_atmos(game)["chamber"]["mix"], moved)
+    moved = gas_mix.move(inlet["mix"], _atmos(game)["chamber"]["mix"], state.get("amount", 0))
     set_feedback(state, f"Injected {gas_mix.total_moles(moved):.0f} mol from {inlet['label']}.")
     burst_chamber_if_over(game)
 
@@ -471,10 +450,10 @@ def ignite(game, state, args):
     elif gas_mix.can_burn(chamber["mix"], spark=True):
         light_chamber(chamber)
         game.add_note("Lit a burn in the combustion chamber.")
-        set_feedback(state, "The igniter sparks, and the chamber fills with flame.", "lightgreen")
+        set_feedback(state, "The igniter sparks, and the chamber fills with flame.", "ok")
     else:
         set_feedback(state, "The igniter sparks. Nothing in the chamber burns: it needs a fuel and an oxidizer.",
-                     "orange")
+                     "warn")
 
 
 @panel_action("combustion_chamber")
@@ -487,12 +466,12 @@ def pump_out(game, state, args):
     """Pump all of the chamber's gas into the picked canister, hot as it is."""
     target = _canister(game, state.get("target"))
     if target is None:
-        set_feedback(state, "Pick a canister to pump into.", "orange")
+        set_feedback(state, "Pick a canister to pump into.", "warn")
         return
     chamber = _atmos(game)["chamber"]
-    gas_mix.merge(target["mix"], gas_mix.take(chamber["mix"], float("inf")))
+    gas_mix.move(chamber["mix"], target["mix"])
     set_feedback(state, f"The chamber's gas is pumped into {target['label']}, which reads {_gauge(target)}.")
-    burst_if_over(game, target, CANISTER, target["label"])
+    burst_canister_if_over(game, target)
 
 
 @panel_action("combustion_chamber")
@@ -526,7 +505,7 @@ def set_reservoir_amount(game, state, args):
 def _reservoir_port(game, state):
     canister = port_canister(_atmos(game), "reservoir")
     if canister is None:
-        set_feedback(state, f"Connect a canister to the {PORTS['reservoir']} at the Canister Rack first.", "orange")
+        set_feedback(state, f"Connect a canister to the {PORTS['reservoir']} at the Canister Rack first.", "warn")
     return canister
 
 
@@ -539,10 +518,9 @@ def pump_in(game, state, args):
     reservoir = _atmos(game)["reservoir"]
     amount = state.get("amount", 0)
     if _over_rating(reservoir, canister["mix"], amount, RESERVOIR):
-        set_feedback(state, f"That would take the reservoir past its rated {RESERVOIR['rated']} kPa.", "orange")
+        set_feedback(state, f"That would take the reservoir past its rated {RESERVOIR['rated']} kPa.", "warn")
         return
-    moved = gas_mix.take(canister["mix"], amount)
-    gas_mix.merge(reservoir, moved)
+    moved = gas_mix.move(canister["mix"], reservoir, amount)
     message = f"Pumped {gas_mix.total_moles(moved):.0f} mol from {canister['label']} into the life support reservoir."
     game.add_note(message)
     set_feedback(state, message)
@@ -554,21 +532,20 @@ def draw_off(game, state, args):
     canister = _reservoir_port(game, state)
     if canister is None:
         return
-    moved = gas_mix.take(_atmos(game)["reservoir"], state.get("amount", 0))
-    gas_mix.merge(canister["mix"], moved)
+    moved = gas_mix.move(_atmos(game)["reservoir"], canister["mix"], state.get("amount", 0))
     message = f"Drew {gas_mix.total_moles(moved):.0f} mol off the life support reservoir into {canister['label']}."
     game.add_note(message)
     set_feedback(state, message)
-    burst_if_over(game, canister, CANISTER, canister["label"])
+    burst_canister_if_over(game, canister)
 
 
 def _limit_status(row):
-    """(word, colour) for how the air stands against one limit."""
+    """(word, tone) for how the air stands against one limit."""
     if not row["past"]:
-        return "OK", "#00FF00"
+        return "OK", "ok"
     if row["effect"] == "rich":
-        return "Rich", "#FFFF00"
-    return ("Low" if row["low"] else "Dangerous"), "#FF0000"
+        return "Rich", "caution"
+    return ("Low" if row["low"] else "Dangerous"), "bad"
 
 
 @register_panel("air_monitor", "Air Monitor")

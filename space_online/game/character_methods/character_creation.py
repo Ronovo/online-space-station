@@ -8,12 +8,7 @@ from space_online.game.helper_methods.artifacts import new_research
 from space_online.game.helper_methods.atmos import new_atmos
 from space_online.game.helper_methods.engine import new_engine
 from space_online.game.helper_methods.stores import new_cargo, new_stores
-from space_online.game.helper_methods.stock_market import (
-    create_default_companies,
-    default_stock_market_state,
-    generate_news,
-    serialize_companies,
-)
+from space_online.game.helper_methods.stock_market import new_stock_market
 from space_online.game.helper_methods.antagonists import new_threats
 from space_online.game.helper_methods.rounds import PEACEFUL, new_round
 from space_online.game.helper_methods.window_stock import new_service_window
@@ -25,10 +20,11 @@ from space_online.game.helper_methods.pda import new_pda
 from space_online.game.helper_methods.npc_movement import (
     JOB_POSTS,
     POSTS,
+    has_several_posts,
     pick_random_hallway_location,
     player_holds_post,
 )
-from space_online.game.helper_methods.game_clock import default_game_clock
+from space_online.game.helper_methods.game_clock import default_game_clock, log_line
 from space_online.game.objects.botany_items import new_botany
 from space_online.game.objects.smoking_items import new_cigarette_machine
 
@@ -120,8 +116,12 @@ JOBS = {
     },
 }
 
-# Jobs a crew member can ask the Head of Personnel for: everything outside Administration.
-REQUESTABLE_JOBS = [job for job, info in JOBS.items() if info.get("department") != "Administration"]
+HEAD_JOB = "Head of Personnel"
+TOP_JOB = "Captain"
+# The jobs there is only ever one of.
+UNIQUE_JOBS = (TOP_JOB, HEAD_JOB)
+# Jobs a crew member can ask the Head of Personnel for.
+REQUESTABLE_JOBS = [job for job in JOBS if job not in UNIQUE_JOBS]
 
 
 DEPARTMENT_ORDER = [
@@ -136,19 +136,15 @@ DEPARTMENT_ORDER = [
 
 
 def group_jobs_by_department():
-    """Group jobs by department, sorted by DEPARTMENT_ORDER with credits ascending within each."""
-    by_dept = {}
-    for job_name, job_info in JOBS.items():
-        by_dept.setdefault(job_info["department"], []).append((job_name, job_info["credits"]))
-    order = [dept for dept in DEPARTMENT_ORDER if dept in by_dept] + sorted(set(by_dept) - set(DEPARTMENT_ORDER))
-    return [(dept, [job_name for job_name, _ in sorted(by_dept[dept], key=lambda x: x[1])]) for dept in order]
+    """Group jobs by department, in DEPARTMENT_ORDER with credits ascending within each."""
+    return [(dept, sorted((job for job in JOBS if JOBS[job]["department"] == dept),
+                          key=lambda job: JOBS[job]["credits"]))
+            for dept in DEPARTMENT_ORDER]
 
 
 MAX_NAME_LENGTH = 40
-# How many extra crew a shift gets on top of one holder per post, and the jobs there is only ever one of.
+# How many extra crew a shift gets on top of one holder per post.
 EXTRA_CREW_RANGE = (2, 3)
-UNIQUE_JOBS = ("Captain", "Head of Personnel")
-# The files a new career or round starts with on the player's computer.
 STARTING_FILES = {"home/home.md": """# Home
 
 This file is yours. Edit it at the computer in your quarters, and read it on your PDA. Any file whose name ends in \
@@ -222,9 +218,9 @@ def _generate_station_crew(player_name, job, post_key):
     random.shuffle(available_names)
     extras = random.randint(*EXTRA_CREW_RANGE)
 
-    if job == "Head of Personnel":
-        vacant = [npc_job for npc_job, _ in POSTS if npc_job not in (job, "Captain")]
-        captain = _crew_record(available_names.pop(), "Captain", post_key=JOB_POSTS["Captain"][0])
+    if job == HEAD_JOB:
+        vacant = [npc_job for npc_job, _ in POSTS if npc_job not in UNIQUE_JOBS]
+        captain = _crew_record(available_names.pop(), TOP_JOB, post_key=JOB_POSTS[TOP_JOB][0])
         return [captain] + [_crew_record(available_names.pop(), "Staff Assistant")
                             for _ in range(len(vacant) + 2 + extras)]
 
@@ -250,8 +246,7 @@ def clean_name(player_name):
 def _player_post(job):
     """The room the player is posted to for the shift: one of job's posts picked at random when it has more than
     one, else None."""
-    rooms = JOB_POSTS.get(job, ())
-    return random.choice(rooms) if len(rooms) > 1 else None
+    return random.choice(JOB_POSTS[job]) if has_several_posts(job) else None
 
 
 def new_shift(player_name, job, mode=PEACEFUL, credits=None):
@@ -268,16 +263,11 @@ def new_shift(player_name, job, mode=PEACEFUL, credits=None):
     post_key = _player_post(job)
     station_crew = _generate_station_crew(player_name, job, post_key)
 
-    companies = create_default_companies()
-    stock_market = default_stock_market_state()
-    stock_market["companies"] = serialize_companies(companies)
-    stock_market["news"] = generate_news(companies)
-
     station_power = default_station_power()
-    npc_engineer = job != "Engineer" and any(npc.get("job") == "Engineer" for npc in station_crew)
+    npc_engineer = job != "Engineer" and any(npc["job"] == "Engineer" for npc in station_crew)
     station_power["solar_charging"] = npc_engineer
 
-    player_data = {
+    return {
         "name": player_name,
         "job": job,
         "department": job_info["department"],
@@ -287,14 +277,14 @@ def new_shift(player_name, job, mode=PEACEFUL, credits=None):
         "locker_inventory": build_default_locker_inventory(),
         "hands": {"left": None, "right": None},
         "credits": job_info["credits"] if credits is None else credits,
-        "location": dict(donut.QUARTERS_LOCATION),
+        "location": donut.location_from_key(donut.QUARTERS_KEY),
         "stock_holdings": {},
         "bar_mixed_stock": {},
         "kitchen_stock": {},
         "service_window": new_service_window(),
         "mining": new_mining(),
         "station_crew": station_crew,
-        "stock_market": stock_market,
+        "stock_market": new_stock_market(),
         **_clean_record(),
         "alcohol_percent": 0,
         "resting": False,
@@ -306,8 +296,8 @@ def new_shift(player_name, job, mode=PEACEFUL, credits=None):
         "cigarette_machine": new_cigarette_machine(),
         "game_clock": default_game_clock(),
         "notes": [],
-        "log": [{"at": 0, "title": "Your Post", "kind": "info",
-                 "text": f"You are posted to the {donut.ROOMS[post_key].name} this shift."}] if post_key else [],
+        "log": [log_line(0, "Your Post", f"You are posted to the {donut.ROOMS[post_key].name} this shift.")]
+        if post_key else [],
         "crew_work": {},
         "stores": new_stores(),
         "hazards": new_hazards(),
@@ -323,4 +313,3 @@ def new_shift(player_name, job, mode=PEACEFUL, credits=None):
         "incidents": [],
         "fight": None,
     }
-    return player_data

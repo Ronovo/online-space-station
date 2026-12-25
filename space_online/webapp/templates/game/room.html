@@ -4,18 +4,7 @@
 {% if s.light %}<p class="screen-desc">{{ s.light }}</p>{% endif %}
 {% if s.hazard %}<p class="screen-desc">{{ s.hazard }}</p>{% endif %}
 <div class="stack room-menu">{{ ui.widgets(s.buttons) }}</div>
-{% set exit_room = ui.btn("Exit Room", "room.exit", cls="btn-wide exit-room") %}
 <div class="screen-bottom">
   {{ ui.floor(view.floor) }}
-  <div class="stack system-menu">
-    <div class="button-row">
-      {{ ui.btn("Character Sheet", "game.character_sheet", cls="btn-wide") }}
-      {{ ui.btn(view.duties, "game.duties", cls="btn-wide") }}
-      {% if view.pda %}{{ exit_room }}{% endif %}
-    </div>
-    <div class="button-row">
-      {{ ui.btn("Hands", "game.hands", cls="btn-wide") }}
-      {% if view.pda %}{{ ui.btn(view.pda, "game.pda", cls="btn-wide") }}{% else %}{{ exit_room }}{% endif %}
-    </div>
-  </div>
+  {{ ui.system_menu(view, extra=ui.btn("Exit Room", "room.exit", cls="btn-wide")) }}
 </div>

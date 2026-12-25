@@ -15,7 +15,14 @@ plus whatever the code that started it passed along for its ending to use.
 import random
 
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
-from space_online.game.helper_methods.health_bands import LIMBS, change_limb, limb_label, overall_health
+from space_online.game.helper_methods.health_bands import (
+    LIMBS,
+    add_damage,
+    change_limb,
+    limb_label,
+    overall_health,
+)
+from space_online.game.helper_methods.wording import capitalized
 from space_online.game.objects.items import HAND_SIDES, carried_or_held, held_items
 
 UNARMED_ATTACK = 3
@@ -34,11 +41,6 @@ TRANSIT_ENEMY_TURN_SECONDS = 10
 
 # kind -> (won(game, fight, how), lost(game, fight)); how is "beaten" or "cuffed".
 FIGHT_ENDINGS = {}
-
-
-def capitalized(text):
-    """text with its first letter upper case, for a name that starts a sentence."""
-    return text[:1].upper() + text[1:]
 
 
 def register_fight(kind, won, lost):
@@ -96,7 +98,7 @@ def fight_view(game):
         "type": "fight",
         "title": f"Fight: {capitalized(enemy['name'])}",
         "heading": capitalized(enemy["name"]),
-        "style": {"bg": "black", "fg": "white"},
+        "style": {"lighting": "normal"},
         "hp": enemy["hp"],
         "max_hp": enemy["max_hp"],
         "stunned": fight["stunned"],
@@ -151,7 +153,7 @@ def _enemy_turn(game, blocked_percent):
     if enemy["extra"]:
         dtype, amount = enemy["extra"]
         amount = round(amount * kept)
-        player_data["damage"][dtype] = min(100, player_data["damage"][dtype] + amount)
+        add_damage(player_data, dtype, amount)
         line += f" You take {amount}% {dtype} damage."
     fight["log"].append(line)
     if overall_health(player_data) < DEFEAT_HEALTH:

@@ -20,9 +20,9 @@
 <p>Security Guards and the Captain can work it.</p>
 <ul>
   <li><b>View Crew Manifest</b>: the whole crew by department, marking anyone wanted or jailed.</li>
-  <li><b>Issue Warrant/Fine</b>: issue a warrant or a fine, with a reason, or clear a warrant. You can't put out a
-    warrant for yourself. A fine is a whole number of credits from 1 to {{ j.MAX_FINE }}, and nobody owes more than
-    that in all.</li>
+  <li><b>Issue Warrant/Fine</b>: issue a warrant or a fine, with a reason, or clear a warrant. You can't put out or
+    clear a warrant for yourself. A fine is a whole number of credits from 1 to {{ j.MAX_FINE }}, and nobody owes more
+    than that in all.</li>
   <li><b>View Jail</b>: everyone locked up and how long they have left. <b>Pardon</b> releases a prisoner, and
     <b>Add Time</b> adds {{ j.ADD_TIME_SECONDS // 60 }} minute to a sentence.</li>
   <li><b>Incident Log</b>: everything the antagonists have done this shift, with who was away from their post each
@@ -43,8 +43,9 @@
 <h2>Jail</h2>
 <p>
   A sentence lasts {{ j.DEFAULT_SENTENCE_SECONDS // 60 }} minutes. While jailed you're held in the Security Office and
-  can't leave or walk the halls until you're released or pardoned. Being jailed for a fine settles the fine. A hidden
-  antagonist who is jailed is held for Central Command: no release and no pardon.
+  can't leave, walk the halls or work any station, the Security Station included, until you're released or pardoned.
+  Being jailed for a fine settles the fine. A hidden antagonist who is jailed is held for Central Command: no release
+  and no pardon.
 </p>
 <p>
   The crew shuttle has a cell of its own. Security Guards and the Captain arrest the wanted crew aboard into it with

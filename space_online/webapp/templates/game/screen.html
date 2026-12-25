@@ -1,24 +1,35 @@
 {% import "game/_ui.html" as ui %}
 {% set status = view.status %}
 <div class="status-bar alert-{{ status.alert|lower }}">
-  <span class="status-alert" style="color: {{ status.alert_color }}">ALERT: {{ status.alert|upper }}</span>
+  <span class="status-alert tone-{{ status.alert_tone }}">ALERT: {{ status.alert|upper }}</span>
   <span class="status-clock">Shift T+{{ status.clock }}</span>
-  <span class="status-health" data-health="{{ status.health }}" style="color: {{ status.health_color }}">Health {{ status.health }}%</span>
+  <span class="status-health tone-{{ status.health_tone }}" data-health="{{ status.health }}">
+    Health {{ status.health }}%
+  </span>
   {% if status.shuttle %}<span class="status-shuttle">{{ status.shuttle }}</span>{% endif %}
   {% for line in status.sightings %}<span class="status-sighting">{{ line }}</span>{% endfor %}
-  {% if view.screen.type in ("hallway", "quarters") %}
+  {% if view.can_save_and_exit %}
   <span class="status-exit">{{ ui.btn("Save and Exit", "game.save_and_exit", cls="btn-small") }}</span>
   {% endif %}
 </div>
 <div class="game-columns">
   <div class="game-main">
     {% if view.panel %}
-    <section class="panel panel-{{ view.panel.type|replace('_', '-') }}">
-      {% with p = view.panel.ctx %}{% include "panels/" ~ view.panel.template ~ ".html" %}{% endwith %}
+    {% with panel = view.panel %}
+    <section class="panel">
+      <div class="panel-header">
+        <h2>{{ panel.title }}</h2>
+        <div class="panel-header-buttons">
+          {% for button in panel.header_buttons %}{{ ui.btn(button.label, button.action, cls="btn-small") }}{% endfor %}
+          {% if panel.close_label %}{{ ui.btn(panel.close_label, panel.close_action, cls="btn-small") }}{% endif %}
+        </div>
+      </div>
+      {% with p = panel.ctx %}{% include "panels/" ~ panel.template ~ ".html" %}{% endwith %}
     </section>
+    {% endwith %}
     {% else %}
     {% with s = view.screen %}
-    <section class="screen" style="--screen-bg: {{ s.style.bg }}; --screen-fg: {{ s.style.fg }};">
+    <section class="screen lighting-{{ s.style.lighting }}">
       {% include "game/" ~ s.type ~ ".html" %}
     </section>
     {% endwith %}

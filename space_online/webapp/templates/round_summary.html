@@ -38,20 +38,12 @@
   <p class="summary-died">You could not pay to be revived. This career is over. Start a new one from the lobby.</p>
   {% else %}
     {% for job in summary.unlocked %}
-    <p class="summary-survived">Unlocked: {{ job }}, paying {{ job_salary(job) }} credits every 10 minutes.</p>
+    <p class="summary-survived">
+      Unlocked: {{ job }}, paying {{ job_salary(job) }} credits every {{ pay_minutes }} minutes.
+    </p>
     {% endfor %}
     {% if pick_from %}
-    <form method="post" action="{{ url_for('unlock_job_route') }}" class="form-stack narrow-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>Your last shift ended without a new job. Pick one to unlock.
-        <select name="job">
-          {% for job in pick_from %}
-          <option value="{{ job }}">{{ job }} - {{ job_salary(job) }} cr / 10 min</option>
-          {% endfor %}
-        </select>
-      </label>
-      <button class="btn btn-primary" type="submit">Unlock Job</button>
-    </form>
+    {% include "_unlock_job_form.html" %}
     {% elif not summary.unlocked %}
     <p>The round counted toward your career. There was nothing new to unlock.</p>
     {% endif %}

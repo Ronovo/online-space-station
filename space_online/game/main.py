@@ -10,42 +10,30 @@ import logging
 import uuid
 
 from space_online.game.maps import donut
-from space_online.game.helper_methods.stock_market import StockMarketEngine, round_credits
+from space_online.game.helper_methods.stock_market import tick_market
 from space_online.game.helper_methods.npc_movement import step_crew
-from space_online.game.helper_methods.player_movement import PlayerMovementMixin
+from space_online.game.helper_methods.player_movement import move_direction
 from space_online.game.helper_methods.jail import (
-    arrest_member,
     can_hack_doors,
     can_player_arrest,
-    fined_in_room,
-    has_fine,
     is_jailed,
-    offer_player_arrest_choice,
-    resolve_fine_with_guard,
-    security_hallway_location,
+    scan_room_for_warrants,
     security_room_location,
     tick_jail_releases,
-    wanted_in_room,
-    warrant_reason_text,
-    warrants_enforced,
 )
 from space_online.game.helper_methods import game_clock
-from space_online.game.helper_methods.game_clock import (
-    seconds_since_last_tick,
-    advance,
-    get_elapsed_seconds,
-    pass_time,
-)
 from space_online.game.helper_methods.antagonists import alert_level, sightings, step_threats, tick_threats
 from space_online.game.helper_methods.career import pay_salary
 from space_online.game.helper_methods.door_control import can_control_door
 from space_online.game.helper_methods.needs import tick_needs
 from space_online.game.helper_methods.pda import pda_button, send, tick_pda_needs
-from space_online.game.objects.items import add_to_inventory, format_inventory_label
+from space_online.game.objects.items import add_to_inventory, format_inventory_label, item_in
 from space_online.game.helper_methods.crew_work import tick_crew_work
 from space_online.game.helper_methods.errands import duties_button, tick_duty_expiry
-from space_online.game.helper_methods.random_events import tick_flight_event, tick_job_events
-from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, HAZARDS, room_hazard, tick_hazards
+from space_online.game.helper_methods.flight_events import tick_flight_event
+from space_online.game.helper_methods.job_changes import tick_access_request
+from space_online.game.helper_methods.job_events import tick_job_events
+from space_online.game.helper_methods.hazards import HAZARDS, room_hazard, tick_hazards
 from space_online.game.helper_methods.health_bands import health_band, overall_health
 from space_online.game.helper_methods.combat import FIGHT_ACTIONS, fight_view, tick_fight
 from space_online.game.helper_methods.rounds import kill_player, round_over, shuttle_status, tick_round
@@ -72,43 +60,27 @@ from space_online.game.helper_methods.ui_panels import (
 )
 from space_online.game.character_methods import character_sheet  # noqa: F401  (registers the character sheet panels)
 from space_online.game.helper_methods import smoking  # noqa: F401  (registers what a held cigarette and lighter do)
+from space_online.game.helper_methods import toolkit  # noqa: F401  (registers the Basic Tools panels)
 from space_online.game.special_rooms.atmospherics import Atmospherics
 from space_online.game.special_rooms.bar import Bar
-from space_online.game.special_rooms.botany import Botany
+from space_online.game.special_rooms.botany import Botany, announce_planter_changes
 from space_online.game.special_rooms.bridge import Bridge
-from space_online.game.special_rooms.cargo import Cargo
+from space_online.game.special_rooms.cargo import Cargo, tick_cargo
 from space_online.game.special_rooms.chemistry import Chemistry
 from space_online.game.special_rooms.departures import Departures
 from space_online.game.special_rooms.engineering import Engineering
 from space_online.game.special_rooms.kitchen import Kitchen
 from space_online.game.special_rooms.med_bay import MedBay
 from space_online.game.special_rooms.mining import Mining
-from space_online.game.special_rooms.quarters import Quarters
+from space_online.game.special_rooms.quarters import Quarters, tick_rest
 from space_online.game.special_rooms.research import Research
 from space_online.game.special_rooms.security import Security
-from space_online.game.special_rooms.botany import announce_planter_changes
-from space_online.game.special_rooms.bridge import tick_access_request
-from space_online.game.special_rooms.cargo import tick_cargo
-from space_online.game.special_rooms.quarters import tick_rest
 from space_online.game.special_rooms.service_window import tick_service_window
 from space_online.game.special_rooms.shared import lighting_chrome
 
-SPECIAL_ROOM_CLASSES = {
-    "Bridge": Bridge,
-    "MedBay": MedBay,
-    "Security": Security,
-    "Engineering": Engineering,
-    "Bar": Bar,
-    "Kitchen": Kitchen,
-    "Botany": Botany,
-    "Chemistry": Chemistry,
-    "Mining": Mining,
-    "Cargo": Cargo,
-    "Research": Research,
-    "Atmospherics": Atmospherics,
-    "Departures": Departures,
-    "Quarters": Quarters,
-}
+ROOM_CLASSES = {room.DOOR_KEY: room for room in (
+    Bridge, MedBay, Security, Engineering, Bar, Kitchen, Botany, Chemistry, Mining, Cargo, Research, Atmospherics,
+    Departures, Quarters)}
 
 # Real-time NPC wander cadence. NPC steps run at most this often inside tick(),
 # not scaled by elapsed time, so NPC pacing doesn't depend on player clicks or
@@ -120,22 +92,20 @@ NPC_MOVE_INTERVAL_SECONDS = 3.0
 # one, since power/oxygen/alcohol formulas are linear in elapsed time.
 MASTER_TICK_INTERVAL_SECONDS = 1.0
 
-GAME_ACTIONS = frozenset({
-    "move",
-    "enter_room",
-    "character_sheet",
-    "duties",
-    "pda",
-    "hands",
-    "close_panel",
-    "choose",
-    "pick_up",
-    "save_and_exit",
-})
-# The only game actions open during a fight: changing what is in your hands.
-FIGHT_GAME_ACTIONS = frozenset({"hands", "close_panel"})
+GAME_ACTIONS = {}
+
+
+def game_action(name, *, clear_screen=False, in_fight=False):
+    """Register a SpaceStationGame method as the client action game.<name>, called with the click's args.
+    clear_screen: refused while a panel is open. in_fight: stays open during a fight."""
+    def register(method):
+        GAME_ACTIONS[name] = (method, clear_screen, in_fight)
+        return method
+    return register
+
 
 DEFAULT_TITLE = "Space Station Explorer"
+SAVE_AND_EXIT_SCREENS = ("hallway", "quarters")
 MAX_LOG_LINES = 200
 MAX_NOTES = 200
 LOG_NEW_SECONDS = 8
@@ -145,14 +115,13 @@ UNUSABLE_ERRORS = (KeyError, TypeError, ValueError, IndexError)
 logger = logging.getLogger(__name__)
 
 
-class SpaceStationGame(PlayerMovementMixin):
+class SpaceStationGame:
     def __init__(self, player_data, ui_state=None):
         self.player_data = player_data
         self.ui = ui_state or default_ui_state()
         self.event_messages = None
         self.redirect = None
         self._messages = []
-        self.market_engine = StockMarketEngine.from_player_data(player_data)
 
     @property
     def station_crew(self):
@@ -163,19 +132,14 @@ class SpaceStationGame(PlayerMovementMixin):
         return self.player_data["ship_map"]
 
     def to_save_data(self):
-        """Market state synced and credits rounded, ready to persist."""
-        self.market_engine.sync_to_player_data(self.player_data)
-        self.player_data["credits"] = round_credits(self.player_data["credits"])
         return self.player_data
-
-    # --- Messages ----------------------------------------------------------
 
     def alert(self, title, message, kind="info", note=None):
         """Add a line to the station log, which the screen shows beside the game. note=True also records the message
         as a note, and note="text" records that text instead."""
         self._messages.append((title, message, kind))
         log = self.player_data["log"]
-        log.append({"at": get_elapsed_seconds(self.player_data), "title": title, "text": message, "kind": kind})
+        log.append(game_clock.log_line(game_clock.get_elapsed_seconds(self.player_data), title, message, kind))
         del log[:-MAX_LOG_LINES]
         self._record_note(message, note)
 
@@ -199,7 +163,6 @@ class SpaceStationGame(PlayerMovementMixin):
         self._record_note(message, note)
 
     def page(self, subject, text):
-        """Send a message to the player's PDA."""
         send(self.player_data, subject, text)
 
     def add_note(self, text):
@@ -218,12 +181,10 @@ class SpaceStationGame(PlayerMovementMixin):
 
     def log_view(self):
         """The station log, newest first. A line reads as new for LOG_NEW_SECONDS after it is written."""
-        elapsed = get_elapsed_seconds(self.player_data)
+        elapsed = game_clock.get_elapsed_seconds(self.player_data)
         return [{"time": f"{int(entry['at'] // 60)}m", "title": entry["title"], "text": entry["text"],
                  "kind": entry["kind"], "new": elapsed - entry["at"] < LOG_NEW_SECONDS}
                 for entry in reversed(self.player_data["log"])]
-
-    # --- Panel stack and room menu mode -------------------------------------
 
     def open_panel(self, panel_type, **state):
         self.ui["panels"].append({"type": panel_type, **state})
@@ -243,25 +204,31 @@ class SpaceStationGame(PlayerMovementMixin):
             self.ui["panels"].pop()
 
     def run_gated(self, gate, action):
-        """Run action() and mark every panel it opens with gate: {"room": room key, "station": station mode}, the
-        station the player reached it through. None marks nothing, and a panel opened with a gate of its own keeps
-        it."""
-        before = list(self.ui["panels"])
+        """Run action() and mark every panel it opens and every question it asks with gate, the room action's
+        (see RoomBase.perform). None marks nothing, and a panel opened with a gate of its own keeps it."""
+        before = self.ui["panels"] + self.ui["choices"]
         try:
             action()
         finally:
             if gate:
-                for panel in self.ui["panels"]:
-                    if not any(panel is old for old in before):
-                        panel.setdefault("gate", gate)
+                for opened in self.ui["panels"] + self.ui["choices"]:
+                    if not any(opened is old for old in before):
+                        opened.setdefault("gate", gate)
 
-    def _gate_holds(self, panel):
-        """Whether the player is still in the room a panel's gate names and may still work that station there. A
-        panel with no gate was not opened through a station, so nothing can close it this way."""
-        gate = panel.get("gate")
+    def _gate_holds(self, opened):
+        """Whether the player is still in the room a panel's or question's gate names and still passes it there.
+        One with no gate was not reached through a gated room action, so nothing can close it this way."""
+        gate = opened.get("gate")
         if gate is None:
             return True
-        return self.location_key() == gate["room"] and self.current_room().station_allowed(gate["station"])
+        return self.location_key() == gate["room"] and self.current_room().gate_allowed(gate)
+
+    def _pending_choice(self):
+        """The question waiting for an answer, once those whose gate no longer holds are dropped."""
+        choices = self.ui["choices"]
+        while choices and not self._gate_holds(choices[0]):
+            choices.pop(0)
+        return choices[0] if choices else None
 
     def reset_view(self):
         """Clear overlays and room menus, e.g. after moving to another screen."""
@@ -269,17 +236,16 @@ class SpaceStationGame(PlayerMovementMixin):
         self.ui["room_mode"] = "menu"
         self.ui["announcement_active"] = False
 
-    # --- Master clock --------------------------------------------------------
-
     def tick(self):
         """Advance the master clock and every system tied to it, at most once per interval."""
-        if round_over(self.player_data) or seconds_since_last_tick(self.player_data) < MASTER_TICK_INTERVAL_SECONDS:
+        if (round_over(self.player_data)
+                or game_clock.seconds_since_last_tick(self.player_data) < MASTER_TICK_INTERVAL_SECONDS):
             return
 
-        _, real_seconds = advance(self.player_data)
+        real_seconds = game_clock.advance(self.player_data)
         # While the player breathes Nitrous Oxide they lose time: the whole station runs on ahead of them.
         factor = time_factor(self)
-        pass_time(self.player_data, real_seconds * (factor - 1))
+        game_clock.pass_time(self.player_data, real_seconds * (factor - 1))
         delta_seconds = real_seconds * factor
 
         for step in (
@@ -294,7 +260,7 @@ class SpaceStationGame(PlayerMovementMixin):
             lambda: tick_needs(self, delta_seconds),
             lambda: tick_jail_releases(self),
             lambda: tick_access_request(self),
-            lambda: self.market_engine.tick_if_due(get_elapsed_seconds(self.player_data)),
+            lambda: tick_market(self.player_data),
             lambda: announce_planter_changes(self),
             lambda: pay_salary(self),
             lambda: tick_cargo(self),
@@ -309,6 +275,8 @@ class SpaceStationGame(PlayerMovementMixin):
             lambda: tick_round(self),
             lambda: self._tick_npc_move(factor),
         ):
+            if round_over(self.player_data):
+                break
             try:
                 step()
             except Exception:
@@ -318,7 +286,7 @@ class SpaceStationGame(PlayerMovementMixin):
         """Advance NPCs `steps` steps at most once every NPC_MOVE_INTERVAL_SECONDS of real time."""
         clock = self.player_data["game_clock"]
         now = game_clock.now()
-        if now - clock.get("last_npc_move_real", 0.0) >= NPC_MOVE_INTERVAL_SECONDS - 0.05:
+        if now - clock["last_npc_move_real"] >= NPC_MOVE_INTERVAL_SECONDS - 0.05:
             clock["last_npc_move_real"] = now
             for _ in range(steps):
                 step_crew(self)
@@ -326,7 +294,7 @@ class SpaceStationGame(PlayerMovementMixin):
 
     def check_life_support_status(self, delta_seconds):
         """Apply what the air they breathe does to the player and the NPCs."""
-        events = apply_oxygen_tick(self.player_data, self.station_crew, delta_seconds)
+        events = apply_oxygen_tick(self.player_data, delta_seconds)
         for threshold in events["crossed_warnings"]:
             self.alert("Oxygen Warning", OXYGEN_WARNING_MESSAGES[threshold], kind="warning",
                        note=f"Suffered {threshold}% oxygen damage due to life support failure.")
@@ -334,33 +302,35 @@ class SpaceStationGame(PlayerMovementMixin):
             self.alert(OXYGEN_DEATH_TITLE, OXYGEN_DEATH_MESSAGE, kind="error")
             apply_oxygen_death_state(self.player_data)
             self.add_note(OXYGEN_DEATH_NOTE)
-            self.reset_view()
-
-    # --- Navigation -------------------------------------------------------------
+            self.place_player(donut.location_from_key(donut.QUARTERS_KEY))
 
     def location_key(self):
         return donut.location_key(self.player_data["location"])
 
-    def current_room_name(self):
-        return donut.SPECIAL_ROOM_TILES.get(self.location_key())
-
     def current_room(self):
-        room_name = self.current_room_name()
-        return SPECIAL_ROOM_CLASSES[room_name](self) if room_name else None
+        room_class = ROOM_CLASSES.get(self.location_key())
+        return room_class(self) if room_class else None
+
+    def place_player(self, location):
+        """Put the player at location and clear the screen. A trip to the planet lasts only in the Mining Bay, the
+        shuttle is boarded only at Departures, and a fight does not follow them."""
+        player_data = self.player_data
+        player_data["location"] = location
+        if self.location_key() != donut.MINING_KEY:
+            player_data["mining"]["expedition"] = None
+        if self.location_key() != donut.DEPARTURES_KEY:
+            player_data["round"]["aboard"] = False
+        player_data["fight"] = None
+        self.reset_view()
 
     def _normalize_location(self):
         """Keep the player somewhere they can be: a prisoner in the jail, unless they ride in the shuttle's cell."""
         if (is_jailed(self.player_data) and not self.player_data["round"]["aboard"]
                 and self.location_key() != donut.SECURITY_KEY):
-            self.player_data["location"] = security_room_location()
-            self.reset_view()
+            self.place_player(security_room_location())
         if self.location_key() not in self.ship_map:
             self.alert("Error", "Invalid location!", kind="error")
-            self.player_data["location"] = dict(donut.QUARTERS_LOCATION)
-            self.reset_view()
-        # Being arrested or revived moves the player off the planet, which ends the shuttle trip.
-        if self.location_key() != donut.MINING_KEY:
-            self.player_data["mining"]["expedition"] = None
+            self.place_player(donut.location_from_key(donut.QUARTERS_KEY))
 
     def _hallway_buttons(self, x, y):
         """(row, col, label, action, args) for the hallway nav grid at (x, y)."""
@@ -375,7 +345,7 @@ class SpaceStationGame(PlayerMovementMixin):
     def hallway_view(self):
         location = self.ship_map[self.location_key()]
         style = lighting_chrome(self.player_data, place="hallway")
-        x =self.player_data["location"]["x"]
+        x = self.player_data["location"]["x"]
         y = self.player_data["location"]["y"]
 
         grid = [[None] * 3 for _ in range(3)]
@@ -393,17 +363,16 @@ class SpaceStationGame(PlayerMovementMixin):
             "grid": grid,
         }
 
-    def enter_room(self, room_key):
-        """Enter the special room whose door is next to the current hallway tile."""
-        if self.current_room_name() is not None:
-            return
-        x = self.player_data["location"]["x"]
-        y = self.player_data["location"]["y"]
-        allowed = {args.get("room_key") for *_, action, args in self._hallway_buttons(x, y) if action == "game.enter_room"}
-        if room_key not in allowed:
+    @game_action("enter_room", clear_screen=True)
+    def enter_room(self, args):
+        """Enter the special room whose door is on the current hallway tile."""
+        room_key = args["room_key"]
+        room = donut.ROOMS.get(room_key)
+        location = self.player_data["location"]
+        if room is None or room.hallway != (location["x"], location["y"]):
             return
 
-        name = donut.ROOMS[room_key].name
+        name = room.name
         if (self.ship_map[room_key].get("locked") and system_online(self.player_data, "security_systems")
                 and not can_control_door(self.player_data, room_key)):
             if can_hack_doors(self.player_data):
@@ -413,136 +382,35 @@ class SpaceStationGame(PlayerMovementMixin):
                 self.alert("Locked", f"The {name} door is locked.")
             return
 
-        self.player_data["location"] = donut.location_from_key(room_key)
-        self.reset_view()
-        hazard = room_hazard(self.player_data, room_key) if room_key in HAZARD_ROOM_KEYS else None
+        self.place_player(donut.location_from_key(room_key))
+        hazard = room_hazard(self.player_data, room_key)
         if hazard:
             self.alert("Hazard", HAZARDS[hazard]["here"] + " Staying here will hurt you.", kind="warning")
 
         if can_player_arrest(self.player_data) and not is_jailed(self.player_data):
-            self.scan_room_for_warrants(room_key)
+            scan_room_for_warrants(self, room_key)
 
     def leave_room(self):
         """Step out of the current room onto the hallway tile in front of its door."""
-        hallway_x, hallway_y = donut.SPECIAL_ROOM_HALLWAY[self.location_key()]
-        self.player_data["location"] = {"x": hallway_x, "y": hallway_y}
-        self.reset_view()
-
-    def move(self, direction):
-        if self.current_room_name() is None and not self.ui["panels"]:
-            self.move_direction(direction)
-
-    def save_and_exit(self):
-        self.redirect = "home"
-
-    def handle_player_arrest(self, message, show_message=True):
-        """Teleport the jailed player into the Security room."""
-        if show_message:
-            self.alert("Arrested", message)
-        self.player_data["location"] = security_room_location()
-        self.reset_view()
-
-    def handle_player_release(self):
-        """Return the player to the Security hallway after their sentence ends."""
-        self.player_data["location"] = security_hallway_location()
-        self.alert("Released", "Your sentence is over. You are free to go.")
-        self.reset_view()
-
-    # --- Security encounters ---------------------------------------------------
-
-    def _handle_hallway_security_encounter(self, npc):
-        """Arrest on hallway pass-by if one party is Security and the other is wanted.
-
-        Also collects unpaid fines when a fined person meets a security guard.
-        Returns True if an arrest (or security-specific handling) occurred.
-        """
-        npc_is_guard = npc.get("job") == "Security Guard"
-        player_can_enforce = can_player_arrest(self.player_data)
-        elapsed_seconds = get_elapsed_seconds(self.player_data)
-
-        if npc_is_guard and has_fine(self.player_data) and not is_jailed(self.player_data):
-            result = resolve_fine_with_guard(
-                self.player_data,
-                game=self,
-                is_player=True,
-                guard_name=npc.get("name", "A security guard"),
-                elapsed_seconds=elapsed_seconds,
-            )
-            if result == "jailed":
-                return True
-            # Paid: still allow warrant handling below if wanted.
-
-        if player_can_enforce and has_fine(npc) and not is_jailed(npc):
-            resolve_fine_with_guard(
-                npc,
-                game=self,
-                is_player=False,
-                guard_name=self.player_data.get("name", "Security"),
-                elapsed_seconds=elapsed_seconds,
-            )
-            return True
-
-        if (npc_is_guard and self.player_data["warrant"] and not is_jailed(self.player_data)
-                and warrants_enforced(self.player_data)):
-            charge = warrant_reason_text(self.player_data)
-            arrest_member(
-                self.player_data,
-                reason=(
-                    f"{npc.get('name', 'A security guard')} stops you in the hall. "
-                    f"You are under arrest!\nCharge: {charge}"
-                ),
-                game=self,
-                is_player=True,
-                show_message=True,
-                elapsed_seconds=elapsed_seconds,
-            )
-            return True
-
-        if player_can_enforce and npc.get("warrant", False) and not is_jailed(npc):
-            offer_player_arrest_choice(self, npc, place="hall")
-            return True
-
-        return False
-
-    def scan_room_for_warrants(self, room_key, place="room", cell=None):
-        """As Security Guard or Captain, collect fines and offer Arrest/Let Go for wanted people. Whoever is jailed
-        goes to cell (see arrest_member). Returns whether anyone was fined or offered for arrest."""
-        elapsed_seconds = get_elapsed_seconds(self.player_data)
-
-        fined = fined_in_room(room_key, self.station_crew)
-        for npc in fined:
-            resolve_fine_with_guard(
-                npc,
-                game=self,
-                is_player=False,
-                guard_name=self.player_data.get("name", "Security"),
-                elapsed_seconds=elapsed_seconds,
-                cell=cell,
-            )
-
-        offered = [offer_player_arrest_choice(self, npc, place=place)
-                   for npc in list(wanted_in_room(room_key, self.station_crew))]
-        return bool(fined) or any(offered)
-
-    # --- Actions -------------------------------------------------------------------
+        self.place_player(donut.location_from_tile(donut.ROOMS[self.location_key()].hallway))
 
     def perform(self, action, args):
         """Run one client action such as 'game.move', 'room.socialize', or 'panel.buy'."""
         scope, _, name = str(action).partition(".")
         args = args if isinstance(args, dict) else {}
 
-        if round_over(self.player_data) or (self.ui["choices"] and action != "game.choose"):
+        if round_over(self.player_data) or (self._pending_choice() and action != "game.choose"):
             return
 
-        # A fight leaves only its own actions and changing what is held.
         fighting = bool(self.player_data["fight"])
         try:
             if scope == "fight":
                 if fighting and name in FIGHT_ACTIONS and not self.ui["panels"]:
                     FIGHT_ACTIONS[name](self)
             elif scope == "game" and name in GAME_ACTIONS:
-                if not fighting or name in FIGHT_GAME_ACTIONS:
-                    getattr(self, f"_action_{name}")(args)
+                method, clear_screen, in_fight = GAME_ACTIONS[name]
+                if (in_fight or not fighting) and not (clear_screen and self.ui["panels"]):
+                    method(self, args)
             elif scope == "room":
                 room = self.current_room()
                 if room is not None and not self.ui["panels"] and not fighting:
@@ -558,54 +426,57 @@ class SpaceStationGame(PlayerMovementMixin):
             logger.exception("Action %r failed", action)
             self.alert("Error", "That action could not be completed.", kind="error")
 
-    def _action_move(self, args):
-        self.move(args["direction"])
+    @game_action("move", clear_screen=True)
+    def _move(self, args):
+        if self.current_room() is None:
+            move_direction(self, args["direction"])
 
-    def _action_enter_room(self, args):
-        if not self.ui["panels"]:
-            self.enter_room(args["room_key"])
-
-    def _action_character_sheet(self, args):
+    @game_action("character_sheet", clear_screen=True)
+    def _character_sheet(self, args):
         self.open_panel("character_sheet")
 
-    def _action_duties(self, args):
+    @game_action("duties", clear_screen=True)
+    def _duties(self, args):
         self.open_panel("duties")
 
-    def _action_pda(self, args):
+    @game_action("pda", clear_screen=True)
+    def _pda(self, args):
         if pda_button(self.player_data):
             self.open_panel("pda")
 
-    def _action_hands(self, args):
+    @game_action("hands", clear_screen=True, in_fight=True)
+    def _hands(self, args):
         self.open_panel("hands")
 
-    def _action_pick_up(self, args):
-        """Pick up one of the stacks lying where the player is standing."""
+    @game_action("pick_up", clear_screen=True)
+    def _pick_up(self, args):
         items = self.floor_here()
         index = int(args["index"])
-        if self.ui["panels"] or not 0 <= index < len(items):
+        if item_in(items, index, args.get("item_id")) is None:
             return
         item = items.pop(index)
         add_to_inventory(self.player_data, item)
         self.alert("Pick Up", f"You pick up the {format_inventory_label(item)}.", note=f"Picked up the {item['name']}.")
 
-    def _action_close_panel(self, args):
+    @game_action("close_panel", in_fight=True)
+    def _close_panel(self, args):
         self.close_panel()
 
-    def _action_choose(self, args):
+    @game_action("choose", in_fight=True)
+    def _choose(self, args):
         # The id guards against a stale click answering the next queued choice.
-        if not self.ui["choices"] or self.ui["choices"][0]["id"] != args.get("id"):
+        choice = self._pending_choice()
+        if choice is None or choice["id"] != args.get("id"):
             return
-        picked = self.ui["choices"][0]["buttons"][int(args["index"])]
+        picked = choice["buttons"][int(args["index"])]
         self.ui["choices"].pop(0)
         handler = CHOICE_HANDLERS.get(picked["handler"])
         if handler is not None:
-            handler(self, **picked["args"])
+            self.run_gated(choice.get("gate"), lambda: handler(self, **picked["args"]))
 
-    def _action_save_and_exit(self, args):
-        if not self.ui["panels"]:
-            self.save_and_exit()
-
-    # --- View ------------------------------------------------------------------------
+    @game_action("save_and_exit", clear_screen=True)
+    def _save_and_exit(self, args):
+        self.redirect = "home"
 
     def _panel_view(self):
         """Context for the visible (top) panel; panels whose subject vanished, whose gate no longer holds or that
@@ -627,6 +498,9 @@ class SpaceStationGame(PlayerMovementMixin):
                 "type": state["type"],
                 "template": definition["template"],
                 "title": context.get("title", definition["title"]),
+                "close_label": context.get("close_label", definition["close_label"]),
+                "close_action": definition["close_action"],
+                "header_buttons": context.get("header_buttons", ()),
                 "ctx": context,
             }
         return None
@@ -637,14 +511,14 @@ class SpaceStationGame(PlayerMovementMixin):
 
         The clock is in whole minutes so the screen isn't redrawn every second for it.
         """
-        level, color = alert_level(self.player_data)
+        level, tone = alert_level(self.player_data)
         health = overall_health(self.player_data)
         return {
             "alert": level,
-            "alert_color": color,
+            "alert_tone": tone,
             "health": int(health),
-            "health_color": health_band(health)[1],
-            "clock": f"{int(get_elapsed_seconds(self.player_data) // 60)}m",
+            "health_tone": health_band(health)[1],
+            "clock": f"{int(game_clock.get_elapsed_seconds(self.player_data) // 60)}m",
             "shuttle": shuttle_status(self.player_data),
             "sightings": sightings(self.player_data),
         }
@@ -658,7 +532,7 @@ class SpaceStationGame(PlayerMovementMixin):
         else:
             screen = room.view() if room is not None else self.hallway_view()
         panel = self._panel_view()
-        choice = self.ui["choices"][0] if self.ui["choices"] else None
+        choice = self._pending_choice()
         return {
             "title": panel["title"] if panel else screen["title"],
             "status": self._status(),
@@ -670,10 +544,11 @@ class SpaceStationGame(PlayerMovementMixin):
                 "message": choice["message"],
                 "buttons": [button["label"] for button in choice["buttons"]],
             } if choice else None,
-            "floor": [{"index": index, "label": floor_label(self.player_data, item)}
+            "floor": [{"index": index, "item_id": item["id"], "label": floor_label(self.player_data, item)}
                       for index, item in enumerate(self.player_data["floor"].get(self.location_key(), []))],
             "log": self.log_view(),
             "pda": pda_button(self.player_data),
             "duties": duties_button(self.player_data),
+            "can_save_and_exit": panel is None and screen["type"] in SAVE_AND_EXIT_SCREENS,
             "redirect": self.redirect,
         }

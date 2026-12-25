@@ -37,3 +37,26 @@ def test_wrong_answers_lock_resets(client):
 def test_an_unknown_username_says_there_is_no_such_account(client):
     assert b"There is no account with that username" in post(client, "/reset-password", username="ghost").data
     assert b"There is no account with that username" in reset(client, "ghost", "anything").data
+
+
+def test_a_wrong_answer_leaves_the_password_as_it_was(client):
+    register(client)
+    post(client, "/logout")
+    reset(client, "pilot", "cat")
+    assert b"Incorrect username or password." in post(client, "/login", username="pilot", password="newpass1").data
+    assert post(client, "/login", username="pilot", password="hunter22").status_code == 302
+
+
+def test_the_old_password_stops_working_after_a_reset(client):
+    register(client)
+    post(client, "/logout")
+    reset(client, "pilot", "rex")
+    assert b"Incorrect username or password." in post(client, "/login", username="pilot", password="hunter22").data
+
+
+def test_a_reset_ends_the_sessions_logged_in_with_the_old_password(app, client):
+    register(client)
+    assert client.get("/").status_code == 200
+    reset(app.test_client(), "pilot", "rex")
+    response = client.get("/")
+    assert (response.status_code, response.location) == (302, "/login")

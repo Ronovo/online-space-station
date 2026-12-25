@@ -1,8 +1,8 @@
 """What sits on the service window between the Bar and the Kitchen.
 
 player_data["service_window"] holds:
-    stock     {side: {ingredient: count}} waiting on the window for that side's station
-    requests  {side: {ingredient: count}} that side's crew member is asking the other side for
+    stock     {side: {ingredient id: count}} waiting on the window for that side's station
+    requests  {side: {ingredient id: count}} that side's crew member is asking the other side for
 """
 
 from space_online.game.helper_methods.mixing import Supply, take_from_stock
@@ -27,5 +27,5 @@ def window_supply(side):
         key="Window",
         heading="From the Service Window",
         counts=stock,
-        take=lambda game, name: take_from_stock(stock(game), name),
+        take=lambda game, item_id: take_from_stock(stock(game), item_id),
     )

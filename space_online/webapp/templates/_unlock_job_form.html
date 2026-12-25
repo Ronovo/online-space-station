@@ -1,0 +1,11 @@
+    <form method="post" action="{{ url_for('unlock_job_route') }}" class="form-stack narrow-form">
+      {{ csrf_field() }}
+      <label>Your last shift ended without a new job. Pick one to unlock.
+        <select name="job">
+          {% for job in pick_from %}
+          <option value="{{ job }}">{{ job }} - {{ salary_label(job) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit">Unlock Job</button>
+    </form>

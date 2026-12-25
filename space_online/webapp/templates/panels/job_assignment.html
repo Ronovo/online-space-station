@@ -1,27 +1,23 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Job Assignment", "Exit") }}
 <div class="two-columns">
   <fieldset class="group">
     <legend>Station NPCs</legend>
-    <div class="listbox" data-scroll-key="assign-crew">
+    {% call ui.listbox("assign-crew") %}
       {% for row in p.rows %}
         {{ ui.row(row.label, "panel.select_member", {"name": row.name}, row.name == p.crew_name) }}
       {% endfor %}
-    </div>
+    {% endcall %}
   </fieldset>
   <fieldset class="group">
     <legend>Assignable Jobs</legend>
-    <div class="listbox" data-scroll-key="assign-jobs">
+    {% call ui.listbox("assign-jobs") %}
       {% for job in p.jobs %}
         {{ ui.row(job, "panel.select_job", {"job": job}, job == p.job) }}
       {% endfor %}
-    </div>
+    {% endcall %}
   </fieldset>
 </div>
-<fieldset class="group">
-  <legend>Result</legend>
-  <p class="result" style="color: {{ p.result.color }}">{{ p.result.text }}</p>
-</fieldset>
+{{ ui.result(p.result.text, p.result.tone) }}
 {{ ui.feedback(p.feedback) }}
 <div class="button-row">
   {{ ui.btn("Assign Role", "panel.assign") }}

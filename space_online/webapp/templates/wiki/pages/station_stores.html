@@ -12,7 +12,7 @@
   <tbody>
     <tr><td>Ore</td><td>The Miner</td><td>The fabricator in {{ w.link("Engineering") }}</td>
       <td>{{ s.STARTING_ORE }}</td><td>{{ s.MAX_ORE }}</td></tr>
-    <tr><td>Produce: {{ s.KITCHEN_PRODUCE.values()|join(", ") }}</td><td>The Botanist</td>
+    <tr><td>Produce: {{ facts.kitchen_produce|join(", ") }}</td><td>The Botanist</td>
       <td>The stove in the {{ w.link("Kitchen") }}</td><td>{{ s.STARTING_PRODUCE }} of each</td>
       <td>{{ s.MAX_PRODUCE }} of each</td></tr>
     <tr><td>Remedies</td><td>The Scientist in Chemistry</td><td>Every treatment in MedBay. See {{ w.link("Medical") }}</td>

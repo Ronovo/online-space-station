@@ -1,12 +1,10 @@
-{% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Station Crew Manifest") }}
 <div class="text-block" data-scroll-key="manifest">
   <p class="text-header">STATION CREW MANIFEST</p>
   <p class="text-header">====================</p>
   {% for dept in p.departments %}
     <p class="text-department">{{ dept.name }}:</p>
     {% for member in dept.members %}
-      <p class="{{ 'player-name' if member.is_player else 'npc-name' }}">{{ member.text }}</p>
+      <p{% if member.is_player %} class="player-name"{% endif %}>{{ member.text }}</p>
     {% else %}
       <p>- (No personnel assigned)</p>
     {% endfor %}

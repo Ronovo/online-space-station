@@ -3,6 +3,7 @@
 player_data["mining"]["expedition"] holds a shuttle trip in progress:
     planet   index into PLANETS
     haul     {ore id: count} dug up so far, kept only if the miner makes it back
+    artifacts  how many alien artifacts the trip has turned up
     vein     the ore id of the vein the last action struck, or None
     log      what the last action did, shown on the surface screen
 
@@ -12,14 +13,21 @@ The station sorts the haul when the shuttle docks.
 
 import random
 
-from space_online.game.helper_methods.combat import DEFEAT_HEALTH, capitalized, register_fight, start_fight
-from space_online.game.helper_methods.errands import counted
-from space_online.game.helper_methods.game_clock import get_elapsed_seconds, pass_time
 from space_online.game.helper_methods.artifacts import new_artifact
+from space_online.game.helper_methods.combat import DEFEAT_HEALTH, register_fight, start_fight
+from space_online.game.helper_methods.game_clock import get_elapsed_seconds, pass_time
 from space_online.game.helper_methods.health_bands import overall_health
-from space_online.game.helper_methods.ui_panels import register_panel
+from space_online.game.helper_methods.ui_panels import BACK_TO_PDA, register_panel
+from space_online.game.helper_methods.wording import capitalized, counted
 from space_online.game.maps.donut import MINING_KEY
-from space_online.game.objects.items import PDA_ID, add_to_inventory, carried_or_held, get_item_definition, holding
+from space_online.game.objects.items import (
+    PDA_ID,
+    add_to_inventory,
+    carried_or_held,
+    get_item_definition,
+    holding,
+    item_name,
+)
 from space_online.game.objects.mining_items import (
     MAGNET_ORES,
     MINER_STAND_PRICES,
@@ -32,7 +40,6 @@ from space_online.game.objects.mining_items import (
 )
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
     issue_gear,
     npc_contact_widgets,
@@ -44,7 +51,6 @@ from space_online.game.special_rooms.shared import (
 MONSTER_CHANCE = 0.35
 ORE_CHANCE = 0.45
 ARTIFACT_CHANCE = 0.06
-# Game seconds a search of the surface takes.
 SEARCH_SECONDS_RANGE = (20, 30)
 # Ore the shuttle's hold takes on one trip. Artifacts don't count.
 HOLD_CAPACITY = 10
@@ -53,22 +59,18 @@ register_stand("ore_counter", "Ore Counter", "The miner sells common ore from th
                MINER_STAND_PRICES, "the Miner")
 
 
-def _ore_name(ore_id):
-    return get_item_definition(ore_id)["name"]
-
-
 def _ore_summary(ores, identified=None):
     """'2 Iron Ore, 1 Quartz' for {ore id: count}. Given the kinds identified, the rest count as unidentified ore."""
     named = {ore_id: count for ore_id, count in ores.items() if identified is None or ore_id in identified}
-    parts = [f"{count} {_ore_name(ore_id)}" for ore_id, count in named.items()]
+    parts = [f"{count} {item_name(ore_id)}" for ore_id, count in named.items()]
     unidentified = sum(ores.values()) - sum(named.values())
     return ", ".join(parts + ([f"{unidentified} unidentified ore"] if unidentified else []))
 
 
 def _haul_summary(expedition, identified=None):
     """'2 Gold Ore, 1 Alien Artifact' for what a trip has in the shuttle's hold."""
-    artifacts = [f"{expedition['artifacts']} Alien Artifact"] if expedition["artifacts"] else []
-    return ", ".join([*filter(None, [_ore_summary(expedition["haul"], identified)]), *artifacts])
+    artifacts = counted(expedition["artifacts"], "Alien Artifact") if expedition["artifacts"] else ""
+    return ", ".join(filter(None, [_ore_summary(expedition["haul"], identified), artifacts]))
 
 
 def _planets_with(ore_id):
@@ -136,11 +138,9 @@ class Mining(SpecialRoomBase):
             talk_action="buy_ore",
             absent_flavor="The miner is away from the bay.",
         )
-        return widgets + self.back_to_station_menu()
+        return widgets
 
-    def mode_buttons(self, mode):
-        if mode != "locker_room" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         planet = self._planet()
         waiting = rocks_waiting(self.mining, get_elapsed_seconds(self.player_data))
         magnet = "ON" if self.mining["magnet_since"] is not None else "OFF"
@@ -152,7 +152,6 @@ class Mining(SpecialRoomBase):
             button(f"Mine Rocks ({waiting} waiting)", "room.mine_rocks"),
             button(f"Board the Shuttle to {planet['name']}", "room.board_shuttle"),
             text_line("Ore sells at the Cargo Bay's export counter.", style="italic"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
         ]
 
     def surface_widgets(self):
@@ -166,14 +165,9 @@ class Mining(SpecialRoomBase):
             button("Return to the Station", "room.return_to_station"),
         ]
 
-    # --- Room options --------------------------------------------------------
-
-    @room_action
+    @room_action(npc="Miner")
     def buy_ore(self):
-        if available_npc(self.game, "Miner", self.DOOR_KEY):
-            self.game.open_panel("ore_counter")
-
-    # --- Locker room ---------------------------------------------------------
+        self.game.open_panel("ore_counter")
 
     def _has_pickaxe(self):
         if carried_or_held(self.player_data, ("pickaxe",)):
@@ -234,8 +228,6 @@ class Mining(SpecialRoomBase):
         }
         self.game.add_note(f"Took the shuttle down to {planet['name']}.")
 
-    # --- The surface -----------------------------------------------------------
-
     @room_action
     def search(self):
         """Look for rocks, which takes a while. Sometimes there is ore, sometimes nothing, and sometimes something
@@ -277,7 +269,7 @@ class Mining(SpecialRoomBase):
         ore_id = self._vein_to_scan()
         if ore_id is None:
             return
-        name = _ore_name(ore_id)
+        name = item_name(ore_id)
         self.mining["identified"].append(ore_id)
         self.expedition["log"] = [f"Your PDA identifies the vein: {name}."]
         self.game.alert("PDA Scan: Vein", f"{name}. Exports for {ORE_VALUES[ore_id]} credits. "
@@ -305,7 +297,7 @@ def _strike_vein(mining, ore_id, found):
     expedition = mining["expedition"]
     expedition["haul"][ore_id] = expedition["haul"].get(ore_id, 0) + 1
     expedition["vein"] = ore_id
-    what = _ore_name(ore_id) if ore_id in mining["identified"] else "ore you don't recognise"
+    what = item_name(ore_id) if ore_id in mining["identified"] else "ore you don't recognise"
     expedition["log"] = [f"{found} a vein of {what} and dig some out."]
 
 
@@ -334,12 +326,12 @@ def _rescued(game, fight):
 register_fight("monster", _monster_beaten, _rescued)
 
 
-@register_panel("ore_log", "Ore Log")
+@register_panel("ore_log", "Ore Log", close_label=BACK_TO_PDA)
 def ore_log_panel(game, state):
     """The Miner's collection: every ore found in veins, named once its vein has been scanned."""
     identified = game.player_data["mining"]["identified"]
     return {
-        "ores": [{"name": _ore_name(ore_id), "value": ORE_VALUES[ore_id], "planets": _planets_with(ore_id)}
+        "ores": [{"name": item_name(ore_id), "value": ORE_VALUES[ore_id], "planets": _planets_with(ore_id)}
                  if ore_id in identified else None for ore_id in SURFACE_ORES],
         "found": len(identified),
         "total": len(SURFACE_ORES),

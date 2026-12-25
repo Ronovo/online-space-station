@@ -32,7 +32,7 @@
 <ul>
   <li>In MedBay, <b>Request Health Check</b> is a free scan that shows what treatment would cost.</li>
   <li><b>Talk to Doctor</b>, while a Doctor is on duty, heals everything for a price per point of damage:
-    {% for kind, multiplier in facts.cost_multipliers.items() %}{{ kind }} {{ multiplier }}{{ ", " if not loop.last }}{% endfor %}
+    {{ w.amounts(facts.cost_multipliers) }}
     credits. See {{ w.link("Medical") }}.</li>
   <li>A Medkit or an Aloe heals a little on the spot. See {{ w.link("Items and Hands") }}.</li>
   <li><b>Rest in Bed</b> in your Quarters mends every limb by {{ facts.rest_per_minute }}% a minute. The bed in the

@@ -6,13 +6,12 @@ shift talks about their own job instead (JOB_LINES).
 
 import random
 
-from space_online.game.helper_methods.antagonists import loose_threats
-from space_online.game.helper_methods.combat import capitalized
-from space_online.game.helper_methods.errands import counted
+from space_online.game.helper_methods.antagonists import revealed_threats
 from space_online.game.helper_methods.hazards import HAZARDS, hazard_rooms
 from space_online.game.helper_methods.jail import is_jailed
 from space_online.game.helper_methods.npc_movement import crew_aboard
 from space_online.game.helper_methods.power_constants import BATTERY_CRITICAL
+from space_online.game.helper_methods.wording import capitalized, counted
 from space_online.game.maps import donut
 
 JOB_LINES = {
@@ -32,7 +31,7 @@ JOB_LINES = {
 
 
 def _threat_loose(game):
-    loose = [threat for threat in loose_threats(game.player_data) if threat["revealed"]]
+    loose = revealed_threats(game.player_data)
     if loose:
         return f"{capitalized(loose[0]['name'])} is still out there somewhere. I won't relax until we're away."
     return None

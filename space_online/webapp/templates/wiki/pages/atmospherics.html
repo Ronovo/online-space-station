@@ -218,7 +218,7 @@
 </p>
 <ul>
   <li>Central Command pays a bounty for the first test of each size in a shift:
-    {% for size, credits in b.RANGE_BOUNTY.items() %}{{ size }} {{ credits }}{{ ", " if not loop.last }}{% endfor %}
+    {{ w.amounts(b.RANGE_BOUNTY) }}
     credits. A Dud pays nothing.</li>
   <li>A Scientist posted here is sometimes asked for a test of one size. Running a bomb of that size on the range does
     the duty and pays the bounty's amount again.</li>

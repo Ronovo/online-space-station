@@ -1,13 +1,12 @@
 """Breathing damage: what the air each crew member breathes does to them. The limits are in station_air."""
 
-from space_online.game.helper_methods.game_clock import format_elapsed
+from space_online.game.helper_methods.game_clock import carry, format_elapsed
+from space_online.game.helper_methods.npc_movement import everyone
 from space_online.game.helper_methods.station_air import AIR_LASTS_SECONDS, KEEPS_UP_LEVEL, breath_effects, breath_of
-from space_online.game.maps import donut
 
 OXYGEN_TICK_SECONDS = 15
 BASE_DAMAGE_PER_TICK = 4
 DOCTOR_REQUIRED_FLOOR = 25
-WARNING_THRESHOLDS = (30, 60, 90)
 DEATH_THRESHOLD = 100
 POST_DEATH_OXYGEN = 50
 POST_DEATH_LIMB_HEALTH = 20
@@ -19,6 +18,7 @@ OXYGEN_WARNING_MESSAGES = {
     60: "Your vision is beginning to blur and you're experiencing severe difficulty breathing. Oxygen deprivation is worsening.",
     90: "You're on the verge of losing consciousness. Severe oxygen deprivation detected. Immediate action required.",
 }
+WARNING_THRESHOLDS = tuple(OXYGEN_WARNING_MESSAGES)
 
 OXYGEN_DEATH_TITLE = "CRITICAL: Oxygen Depleted"
 OXYGEN_DEATH_MESSAGE = (
@@ -54,23 +54,15 @@ def damage_for_tick(timers, key, severity, delta_seconds):
     """Whole points of damage for the elapsed interval, scaled from 1x at the edge of a limit (severity 0) to 2x at
     its worst (severity 1). The fraction left over carries into the next tick in timers[key], so short ticks still
     add up."""
-    damage = timers.get(key, 0.0) + BASE_DAMAGE_PER_TICK * (1 + severity) * max(
-        delta_seconds / float(OXYGEN_TICK_SECONDS), 0)
-    whole = int(damage)
-    timers[key] = damage - whole
-    return whole
+    return carry(timers, key, BASE_DAMAGE_PER_TICK * (1 + severity) * (delta_seconds / OXYGEN_TICK_SECONDS))
 
 
 def recovery_for_tick(timers, delta_seconds):
     """Whole % of oxygen damage that wears off over the elapsed interval, carrying the fraction over."""
-    recovery_acc = timers.get("oxygen_recovery_acc", 0.0) + delta_seconds / float(RECOVERY_SECONDS_PER_PERCENT)
-    recovery_amount = int(recovery_acc)
-    timers["oxygen_recovery_acc"] = recovery_acc - recovery_amount
-    return recovery_amount
+    return carry(timers, "oxygen_recovery_acc", delta_seconds / RECOVERY_SECONDS_PER_PERCENT)
 
 
 def recovery_floor_for(current_oxygen_damage):
-    """Passive recovery floor: doctor required at/above 25%, else recover to 0."""
     return DOCTOR_REQUIRED_FLOOR if current_oxygen_damage >= DOCTOR_REQUIRED_FLOOR else 0
 
 
@@ -79,7 +71,7 @@ def life_support_entering_damage_range(previous, new):
     return new < KEEPS_UP_LEVEL <= previous
 
 
-def apply_oxygen_tick(player_data, station_crew, delta_seconds):
+def apply_oxygen_tick(player_data, delta_seconds):
     """Apply what each crew member's breath does to them for one master clock tick: oxygen damage past the Oxygen,
     Carbon Dioxide or pressure limit, poison damage past the Plasma limit, and otherwise oxygen recovery, faster in
     Oxygen-rich air.
@@ -87,7 +79,7 @@ def apply_oxygen_tick(player_data, station_crew, delta_seconds):
     Returns player-facing events for UI: ``{"crossed_warnings": [...], "died": bool}``.
     """
     events = {"crossed_warnings": [], "died": False}
-    for member in [player_data, *station_crew]:
+    for member in everyone(player_data):
         effects = breath_effects(breath_of(player_data, member))
         timers = member["damage_timers"]
         damage = member["damage"]
@@ -116,8 +108,7 @@ def apply_oxygen_tick(player_data, station_crew, delta_seconds):
 
 
 def apply_oxygen_death_state(player_data):
-    """Apply soft-death state: oxygen/limbs reset and teleport to quarters. No UI."""
+    """What a Peaceful round leaves of the player after the air kills them: oxygen damage and limbs reset."""
     player_data["damage"]["oxygen"] = POST_DEATH_OXYGEN
     for limb in player_data["limbs"]:
         player_data["limbs"][limb] = POST_DEATH_LIMB_HEALTH
-    player_data["location"] = dict(donut.QUARTERS_LOCATION)

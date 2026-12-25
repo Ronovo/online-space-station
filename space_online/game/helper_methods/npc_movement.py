@@ -33,7 +33,6 @@ ROOM_VISIT_TICKS = 5
 NPC_EVENT_CHANCE = 0.15
 STAY_BEHIND_CHANCE = 0.10
 
-# Rooms NPCs may visit (not Quarters).
 VISITABLE_ROOM_KEYS = tuple(key for key in donut.ROOMS if key != donut.QUARTERS_KEY)
 
 # Called with (npc, room_key, game) when an NPC walks into a room, and with (npc) after each wandering step.
@@ -41,16 +40,23 @@ ROOM_ENTRY_HOOKS = []
 WANDER_HOOKS = []
 
 
-# --- Lookups -----------------------------------------------------------
-
 def is_posted(npc):
     """Whether this NPC holds a post: a job with a room, and not one of the shift's roaming extras."""
     return npc["job"] in JOB_POSTS and not npc.get("roams")
 
 
+def is_jailed(member):
+    return member["in_jail"]
+
+
 def can_work(npc):
     """Whether this NPC is free, awake and fit to do anything at all."""
-    return not npc.get("in_jail") and not npc["asleep"] and not is_incapacitated(npc)
+    return not is_jailed(npc) and not npc["asleep"] and not is_incapacitated(npc)
+
+
+def everyone(player_data):
+    """The player and the crew, the player first."""
+    return [player_data, *player_data["station_crew"]]
 
 
 def crew_named(station_crew, name):
@@ -79,10 +85,14 @@ def on_duty_npc_for_job(station_crew, job_name, room_key=None):
 
 def player_holds_post(player_data, job_name, room_key=None):
     """Whether the player holds job_name's post in room_key, or any of its posts with no room. A player in the job
-    who has no post_key (one room's job, or one taken on mid-shift) holds every one of its posts."""
+    who has no post_key (one room's job) holds every one of its posts."""
     if player_data["job"] != job_name:
         return False
     return room_key is None or player_data["post_key"] in (None, room_key)
+
+
+def has_several_posts(job_name):
+    return len(JOB_POSTS.get(job_name, ())) > 1
 
 
 def open_post(player_data, station_crew, job_name):
@@ -122,9 +132,7 @@ def _pick_visit_room_key(npc):
     return random.choice([key for key in VISITABLE_ROOM_KEYS if key not in own_posts])
 
 
-# --- Posts ---------------------------------------------------------------
-
-def _return_to_post(npc):
+def return_to_post(npc):
     npc["on_duty"] = True
     npc["location"] = location_for_post(npc)
     npc["room_visit_remaining"] = 0
@@ -163,25 +171,25 @@ def call_npc(npc):
     if npc["on_duty"]:
         return True, f"{name} is already at their post."
     if not npc["asleep"] and random.random() < NPC_CALL_SUCCESS_CHANCE:
-        _return_to_post(npc)
+        return_to_post(npc)
         return True, f"{name} answers the call and heads back to their post."
     return False, f"{name} doesn't answer. Maybe try calling again later."
 
 
-def reassign_npc_post(game, npc, new_job):
-    """Settle an NPC into a job they were just given (call it after setting npc["job"]).
+def reassign_npc_post(game, npc):
+    """Settle an NPC into the job they were just given (call it after setting npc["job"]).
 
     A job with a post puts them at its open_post, on duty, and ends any roaming. A job without one sets them
     wandering. A jailed NPC stays in the cell and goes to the post when released.
     """
     npc.pop("roams", None)
-    posted = new_job in JOB_POSTS
+    posted = npc["job"] in JOB_POSTS
     npc["post_key"] = open_post(game.player_data, [other for other in game.station_crew if other is not npc],
-                                new_job) if posted else None
-    if npc.get("in_jail"):
+                                npc["job"]) if posted else None
+    if is_jailed(npc):
         return
     if posted:
-        _return_to_post(npc)
+        return_to_post(npc)
         return
     npc.pop("on_duty", None)
     npc["room_visit_remaining"] = 0
@@ -189,18 +197,9 @@ def reassign_npc_post(game, npc, new_job):
     _pick_roamer_goal(npc)
 
 
-# --- Walking -------------------------------------------------------------
-
-def _is_hallway_location(location):
-    key = donut.location_key(location)
-    return key in donut.SHIP_MAP and key not in donut.ROOMS
-
-
 def _beeline_one_step(npc, target):
     """Move one hallway step toward the target tile. Returns True once the NPC is standing on it."""
     _step_outside(npc)
-    if not _is_hallway_location(npc["location"]):
-        npc["location"] = pick_random_hallway_location()
     step = donut.step_toward((npc["location"]["x"], npc["location"]["y"]), target)
     npc["location"] = donut.location_from_tile(step)
     return step == target
@@ -209,11 +208,8 @@ def _beeline_one_step(npc, target):
 def _wander_one_step(npc):
     """Move one random step along the hallways, then let whatever watches wanderers have its say."""
     location = npc["location"]
-    if not _is_hallway_location(location):
-        npc["location"] = pick_random_hallway_location()
-    else:
-        neighbors = list(donut.hallway_neighbors(location["x"], location["y"]).values())
-        npc["location"] = donut.location_from_tile(random.choice(neighbors))
+    neighbors = list(donut.hallway_neighbors(location["x"], location["y"]).values())
+    npc["location"] = donut.location_from_tile(random.choice(neighbors))
     if random.random() < NPC_EVENT_CHANCE:
         _apply_silent_npc_event(npc)
     for hook in WANDER_HOOKS:
@@ -241,10 +237,7 @@ def _enter_room(npc, room_key, game):
 
 def _pursue_visit_room(npc, game):
     """Walk to the goal room's door and go in."""
-    room = donut.ROOMS.get(npc["npc_goal_room_key"])
-    if room is None:
-        _set_goal(npc, "wander")
-    elif _beeline_one_step(npc, room.hallway):
+    if _beeline_one_step(npc, donut.ROOMS[npc["npc_goal_room_key"]].hallway):
         _enter_room(npc, npc["npc_goal_room_key"], game)
 
 
@@ -269,7 +262,7 @@ def _step_away_from_post(npc, game):
         npc["stroll_remaining"] -= 1
         _wander_one_step(npc)
     elif _beeline_one_step(npc, donut.ROOMS[npc["post_key"]].hallway):
-        _return_to_post(npc)
+        return_to_post(npc)
 
 
 def _step_roamer(npc, game):
@@ -289,7 +282,7 @@ def _step_roamer(npc, game):
         _pick_roamer_goal(npc)
 
 
-def _at_post(npc):
+def at_post(npc):
     return is_posted(npc) and npc["on_duty"]
 
 
@@ -298,7 +291,7 @@ def send_to_shuttle(station_crew, idle_only):
     now and then one doesn't notice and stays behind."""
     for npc in station_crew:
         if (not can_work(npc) or npc["npc_goal"] == "board" or npc.get("stays_behind")
-                or (idle_only and _at_post(npc))):
+                or (idle_only and at_post(npc))):
             continue
         if random.random() < STAY_BEHIND_CHANCE:
             npc["stays_behind"] = True
@@ -321,14 +314,18 @@ def recall_from_shuttle(station_crew):
             _set_goal(npc, "return_to_post" if is_posted(npc) else None)
 
 
+def in_departures(member):
+    return donut.location_key(member["location"]) == donut.DEPARTURES_KEY
+
+
 def crew_aboard(station_crew):
     """The crew waiting in Departures, who are aboard the shuttle when it leaves."""
-    return [npc for npc in station_crew if donut.location_key(npc["location"]) == donut.DEPARTURES_KEY]
+    return [npc for npc in station_crew if in_departures(npc)]
 
 
 def _step_boarding(npc):
     """Walk to the Departures door and go in. Once there, stay."""
-    if npc not in crew_aboard([npc]) and _beeline_one_step(npc, donut.ROOMS[donut.DEPARTURES_KEY].hallway):
+    if not in_departures(npc) and _beeline_one_step(npc, donut.ROOMS[donut.DEPARTURES_KEY].hallway):
         npc["location"] = donut.location_from_key(donut.DEPARTURES_KEY)
 
 
@@ -347,13 +344,11 @@ def step_crew(game):
             _step_away_from_post(npc, game)
 
 
-# --- Hallway encounters ----------------------------------------------------
-
 def find_hall_passersby(player_data, station_crew):
     """The NPCs out in the hallways who are on the player's tile."""
     here = donut.location_key(player_data["location"])
     return [npc for npc in station_crew
             if can_work(npc)
-            and not _at_post(npc)
+            and not at_post(npc)
             and npc["room_visit_remaining"] <= 0
             and donut.location_key(npc["location"]) == here]

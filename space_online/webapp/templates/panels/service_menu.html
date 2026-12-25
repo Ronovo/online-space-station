@@ -1,17 +1,15 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header(p.labels.menu_title, "Close Menu") }}
-<p class="center">Your credits: {{ p.credits }}</p>
+{{ ui.credits(p.credits) }}
 <div class="toggle-row center">
   {% for name in p.categories %}
-    {{ ui.btn(name, "panel.category", {"name": name}, "btn-toggle" ~ (" active" if p.category == name else "")) }}
+    {{ ui.toggle(name, "panel.category", {"name": name}, p.category == name, small=False) }}
   {% endfor %}
 </div>
-<div class="listbox tall narrow" data-scroll-key="menu">
-  <div class="list-header">--- {{ p.category }} ---</div>
+{% call ui.listbox("menu", size="tall narrow", header="--- " ~ p.category ~ " ---") %}
   {% for row in p.rows %}
-    {{ ui.row(row.label, "panel.select", {"name": row.name}, row.name == p.selected) }}
+    {{ ui.row(row.label, "panel.select", {"id": row.id}, row.id == p.selected) }}
   {% endfor %}
-</div>
+{% endcall %}
 <p class="center">{{ p.description }}</p>
 <div class="button-row">
   {{ ui.btn("Order Selected " ~ p.labels.noun|title, "panel.order") }}

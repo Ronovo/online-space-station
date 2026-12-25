@@ -1,22 +1,21 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Station Fabricator") }}
 <p class="center">Ore in the station stores: {{ p.ore }}</p>
 <div class="fabricator">
   <fieldset class="group">
     <legend>Categories</legend>
-    <div class="listbox short" data-scroll-key="fabricator-categories">
+    {% call ui.listbox("fabricator-categories", size="short") %}
       {% for name in p.categories %}
         {{ ui.row(name, "panel.category", {"name": name}, name == p.category) }}
       {% endfor %}
-    </div>
+    {% endcall %}
   </fieldset>
-  <fieldset class="group grow">
+  <fieldset class="group">
     <legend>Items</legend>
-    <div class="listbox short" data-scroll-key="fabricator-items">
-      {% for name in p.item_names %}
-        {{ ui.row(name, "panel.select", {"index": loop.index0}, loop.index0 == p.selected) }}
+    {% call ui.listbox("fabricator-items", size="short") %}
+      {% for item in p.item_rows %}
+        {{ ui.row(item.label, "panel.select", {"index": loop.index0, "item_id": item.id}, loop.index0 == p.selected) }}
       {% endfor %}
-    </div>
+    {% endcall %}
   </fieldset>
 </div>
 {{ ui.feedback(p.feedback) }}

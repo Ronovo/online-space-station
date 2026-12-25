@@ -23,30 +23,33 @@ records each order of dangerous gas there too, with away None, which the away co
 import random
 
 from space_online.game.helper_methods import gas_mix
-from space_online.game.helper_methods.combat import capitalized, register_fight, start_fight
+from space_online.game.helper_methods.combat import register_fight, start_fight
+from space_online.game.helper_methods.credits import take_credits_up_to
 from space_online.game.helper_methods.door_control import can_control_door
 from space_online.game.helper_methods.game_clock import get_elapsed_seconds
-from space_online.game.helper_methods.health_bands import LIMBS, change_limb
+from space_online.game.helper_methods.health_bands import LIMBS, add_damage, change_limb
 from space_online.game.helper_methods.jail import ARREST_HOOKS, LAW_ABIDING_JOBS, is_jailed, set_warrant
 from space_online.game.helper_methods.npc_movement import (
+    at_post,
     can_work,
     crew_aboard,
     crew_named,
-    is_posted,
     pick_random_hallway_location,
     send_for_a_walk,
 )
-from space_online.game.helper_methods.power_constants import FAULTABLE_SYSTEMS, fault_system, system_name
+from space_online.game.helper_methods.power_constants import FAULTABLE_SYSTEMS, SYSTEM_NAMES, fault_system
 from space_online.game.helper_methods.rounds import (
     DEPARTURE_HOOKS,
     PEACEFUL,
     call_for_red_alert,
     kill_player,
     round_over,
+    shuttle_docked,
 )
 from space_online.game.helper_methods.station_air import RESERVOIR_FILL
 from space_online.game.helper_methods.station_power import switch_solar
 from space_online.game.helper_methods.ui_panels import register_panel
+from space_online.game.helper_methods.wording import capitalized
 from space_online.game.maps import donut
 from space_online.game.objects.gases import ROOM_TEMP
 
@@ -88,8 +91,8 @@ REVEAL_AFTER_RANGE = (3, 4)
 FRAME_CHARGE = "Sabotage (anonymous tip)"
 # A threat that has shown itself counts this much toward the alert on top of its moves.
 REVEAL_SCORE = 2
-# (score needed, level, colour), highest first.
-ALERT_LEVELS = ((6, "Red", "#FF0000"), (3, "Orange", "#FF9900"), (1, "Yellow", "#FFFF00"), (0, "Green", "#00FF00"))
+# (score needed, level, tone), highest first.
+ALERT_LEVELS = ((6, "Red", "bad"), (3, "Orange", "warn"), (1, "Yellow", "caution"), (0, "Green", "ok"))
 
 # Each crew move there is this chance that Security or the Captain catches up with a revealed threat.
 CREW_ENGAGE_CHANCE = 0.05
@@ -107,6 +110,7 @@ CONTAMINATE_MOLES = RESERVOIR_FILL / 4
 # member aboard who can fight back, up to the most they can take off it at once.
 SHUTTLE_CREW_HIT = 0.05
 SHUTTLE_CREW_HIT_MAX = 0.60
+NEVER_MOVED = "never made a move"
 
 
 def new_threats(mode, station_crew):
@@ -148,6 +152,18 @@ def loose_threats(player_data):
     return [threat for threat in player_data["threats"] if threat["acts"] and threat["fate"] is None]
 
 
+def revealed_threats(player_data):
+    """The loose threats that have shown themselves."""
+    return [threat for threat in loose_threats(player_data) if threat["revealed"]]
+
+
+def hidden_threat_of(player_data, member):
+    """The threat still hiding as this crew member, or None."""
+    return next((threat for threat in player_data["threats"]
+                 if threat["crew_name"] == member["name"] and not threat["revealed"] and threat["fate"] is None),
+                None)
+
+
 def _fighting_player(player_data, threat):
     """Whether the player is fighting this threat right now. Until that is settled it does nothing else."""
     fight = player_data["fight"]
@@ -159,16 +175,20 @@ def threat_score(player_data):
 
 
 def alert_level(player_data):
-    """(level, colour) for the station alert, which rises with what the loose threats have done."""
+    """(level, tone) for the station alert, which rises with what the loose threats have done."""
     score = threat_score(player_data)
-    return next((level, color) for needed, level, color in ALERT_LEVELS if score >= needed)
+    return next((level, tone) for needed, level, tone in ALERT_LEVELS if score >= needed)
+
+
+def _place_name(who):
+    """The name of the room or hallway tile a crew member or a threat is on."""
+    return donut.SHIP_MAP[donut.location_key(who["location"])]["name"]
 
 
 def sightings(player_data):
     """A line for each revealed threat still loose, saying where it was last seen."""
-    return [f"{capitalized(threat['name'])} was last seen in the "
-            f"{donut.SHIP_MAP[donut.location_key(threat['location'])]['name']}."
-            for threat in loose_threats(player_data) if threat["revealed"]]
+    return [f"{capitalized(threat['name'])} was last seen in the {_place_name(threat)}."
+            for threat in revealed_threats(player_data)]
 
 
 def objective_text(threat):
@@ -186,7 +206,7 @@ def threat_report(player_data):
         if threat["fate"]:
             fate = threat["fate"]
         elif not threat["acts"]:
-            fate = "never made a move"
+            fate = NEVER_MOVED
         elif threat["revealed"]:
             fate = "still at large when the shuttle left"
         else:
@@ -207,15 +227,10 @@ def _pick_victim(game, threat):
     return mark or (random.choice(victims) if victims else None)
 
 
-def _place_name(member):
-    return donut.SHIP_MAP[donut.location_key(member["location"])]["name"]
-
-
 def _hurt_victim(victim):
     change_limb(victim, random.choice(LIMBS), -random.randint(*VICTIM_LIMB_RANGE))
 
 
-# Every act returns (what happened, where), or None when there was nothing for it to do.
 def _hurt_before(threat, victim):
     """Whether threat has attacked victim before, remembering that it has now."""
     before = victim["name"] in threat["hurt"]
@@ -238,7 +253,7 @@ def _afflict(dtype, found):
         victim = _pick_victim(game, threat)
         if victim is None:
             return None
-        victim["damage"][dtype] = min(100, victim["damage"][dtype] + VICTIM_DAMAGE)
+        add_damage(victim, dtype, VICTIM_DAMAGE)
         again = " again" if _hurt_before(threat, victim) else ""
         return f"{victim['name']} {found}{again}.", _place_name(victim)
     return act
@@ -257,7 +272,7 @@ def _sabotage(game, threat):
             engine["coolant_fault"] = True
             return "Someone has cut the engine's coolant line.", "Engineering Bay"
         fault_system(power, system_key)
-        return (f"Someone has sabotaged the {system_name(system_key)}. It needs repairing from the Engineering Panel.",
+        return (f"Someone has sabotaged the {SYSTEM_NAMES[system_key]}. It needs repairing from the Engineering Panel.",
                 "Engineering Bay")
     if switch_solar(power, False):
         return "The solar array has been shut down from outside Engineering.", "Engineering Bay"
@@ -296,15 +311,13 @@ def _dim(game, threat):
 
 
 def _steal(game, threat):
-    credits = game.player_data["credits"]
-    taken = min(credits, random.randint(*STEAL_RANGE))
-    if taken <= 0:
+    taken = take_credits_up_to(game.player_data, random.randint(*STEAL_RANGE))
+    if not taken:
         return None
-    game.player_data["credits"] = credits - taken
     return f"{taken:.0f} credits have vanished from your account.", "your quarters"
 
 
-# bombs.py adds "bomb", the Traitor's timed bomb.
+# Every act returns (what happened, where), or None when there was nothing for it to do.
 ACTS = {
     "maul": _maul,
     "poison": _afflict("poison", "has been poisoned"),
@@ -317,6 +330,14 @@ ACTS = {
 }
 
 
+def register_act(name):
+    """Decorator adding an act(game, threat) that lives in another module to ACTS."""
+    def decorator(act):
+        ACTS[name] = act
+        return act
+    return decorator
+
+
 def _reveal(game, threat):
     """The threat attacks someone in the open. A crew threat leaves the crew: it is now hunted on its own."""
     crew = game.station_crew
@@ -325,7 +346,7 @@ def _reveal(game, threat):
         crew.remove(host)
     threat["revealed"] = True
     threat["location"] = pick_random_hallway_location()
-    where = donut.SHIP_MAP[donut.location_key(threat["location"])]["name"]
+    where = _place_name(threat)
     victim = _pick_victim(game, threat)
     if victim is not None:
         _hurt_victim(victim)
@@ -346,9 +367,9 @@ def _host(game, threat):
 def _crew_away(game, host):
     """The crew who are off their posts right now. A hidden threat's host has to be one of them to do anything,
     so a host who is at their post steps away from it first."""
-    if host is not None and is_posted(host) and host["on_duty"]:
+    if host is not None and at_post(host):
         send_for_a_walk(host)
-    return [npc["name"] for npc in game.station_crew if can_work(npc) and not (is_posted(npc) and npc["on_duty"])]
+    return [npc["name"] for npc in game.station_crew if can_work(npc) and not at_post(npc)]
 
 
 def _count_toward_objective(threat, act, target_reachable, stolen):
@@ -363,17 +384,22 @@ def _count_toward_objective(threat, act, target_reachable, stolen):
 
 def _act(game, threat):
     """One move: an attack in the open once it has made enough quiet ones, otherwise something from its list,
-    which goes down as an incident and counts toward what the threat is out to do."""
+    picked again while the pick has nothing to do. It goes down as an incident and counts toward what the threat
+    is out to do. Returns False when there was nothing at all for it to do."""
     if not threat["revealed"] and threat["acts"] >= threat["reveal_after"]:
         _reveal(game, threat)
-        return
+        return True
     player_data = game.player_data
-    act = random.choice(THREAT_TYPES[threat["type"]]["acts"])
     credits = player_data["credits"]
     target_reachable = crew_named(_victims(game, threat), threat["objective"]["target"]) is not None
-    done = ACTS[act](game, threat)
+    acts = list(THREAT_TYPES[threat["type"]]["acts"])
+    done = None
+    while acts and not done:
+        act = random.choice(acts)
+        acts = [other for other in acts if other != act]
+        done = ACTS[act](game, threat)
     if not done:
-        return
+        return False
     message, where = done
     _count_toward_objective(threat, act, target_reachable, credits - player_data["credits"])
     player_data["incidents"].append({"at": get_elapsed_seconds(player_data), "where": where, "what": message,
@@ -381,28 +407,37 @@ def _act(game, threat):
     if threat["revealed"]:
         message = f"{capitalized(threat['name'])} strikes again. {message}"
     game.announce("Station Incident", message, kind="warning", note=True)
+    return True
 
 
-def _resolve(game, threat, fate):
+def resolve_threat(game, threat, fate):
     threat["fate"] = fate
     player_data = game.player_data
     if all(other["fate"] for other in player_data["threats"]):
         player_data["round"]["resolved_at"] = get_elapsed_seconds(player_data)
 
 
+def crew_dies(game, npc, fate):
+    """Take a dead crew member off the crew. A threat still hiding as them goes with them, with this fate."""
+    game.station_crew.remove(npc)
+    threat = hidden_threat_of(game.player_data, npc)
+    if threat is not None:
+        resolve_threat(game, threat, fate)
+
+
 def tick_threats(game):
     """Let every threat whose time has come make its move, announce a change of alert level, and call the shuttle
-    once the alert is Red."""
+    once the alert is Red. Once the shuttle has left the station nothing more happens there."""
     player_data = game.player_data
-    if round_over(player_data):
+    if round_over(player_data) or player_data["round"]["shuttle"]["state"] == "transit":
         return
     elapsed = get_elapsed_seconds(player_data)
     for threat in player_data["threats"]:
         host = _host(game, threat)
         if (threat["fate"] is None and elapsed >= threat["next_act_at"]
                 and not _fighting_player(player_data, threat) and (host is None or can_work(host))):
-            _act(game, threat)
-            threat["acts"] += 1
+            if _act(game, threat):
+                threat["acts"] += 1
             threat["next_act_at"] = elapsed + random.randint(*ACT_GAP_RANGE_SECONDS)
     level = alert_level(player_data)[0]
     if level != player_data["round"]["alert"]:
@@ -422,7 +457,7 @@ def _crew_responds(game, threat):
     change_limb(responder, random.choice(LIMBS), -random.randint(*CREW_HURT_RANGE))
     if threat["hp"] <= 0:
         outcome = "arrested" if threat["humanoid"] else "destroyed"
-        _resolve(game, threat, f"{outcome} by {responder['name']}")
+        resolve_threat(game, threat, f"{outcome} by {responder['name']}")
         message = f"{responder['name']} ({responder['job']}) has {outcome} {threat['name']}."
         game.announce("Security Report", message, note=True)
 
@@ -433,11 +468,11 @@ SHUTTLE_DOOR = donut.ROOMS[donut.DEPARTURES_KEY].hallway
 def step_threats(game):
     """Move every revealed threat one hallway step, let the crew respond, and see if it has found the player. Once
     the shuttle has docked they make for its door."""
-    for threat in loose_threats(game.player_data):
-        if not threat["revealed"] or _fighting_player(game.player_data, threat):
+    for threat in revealed_threats(game.player_data):
+        if _fighting_player(game.player_data, threat):
             continue
         tile = (threat["location"]["x"], threat["location"]["y"])
-        if game.player_data["round"]["shuttle"]["state"] == "docked":
+        if shuttle_docked(game.player_data):
             step = donut.step_toward(tile, SHUTTLE_DOOR)
         else:
             step = random.choice(list(donut.hallway_neighbors(*tile).values()))
@@ -454,11 +489,11 @@ def _fight(game, threat, intro):
 def check_threat_encounter(game):
     """A revealed threat on the player's hallway tile attacks them."""
     player_data = game.player_data
-    if player_data["fight"] or round_over(player_data) or game.current_room_name() is not None:
+    if player_data["fight"] or round_over(player_data) or game.current_room() is not None:
         return
     here = donut.location_key(player_data["location"])
-    for threat in loose_threats(player_data):
-        if threat["revealed"] and donut.location_key(threat["location"]) == here:
+    for threat in revealed_threats(player_data):
+        if donut.location_key(threat["location"]) == here:
             _fight(game, threat, f"{capitalized(threat['name'])} is here, and comes straight at you!")
             return
 
@@ -469,7 +504,7 @@ def _won(game, fight, how):
         outcome = "handcuffed and arrested"
     else:
         outcome = "beaten and arrested" if threat["humanoid"] else "destroyed"
-    _resolve(game, threat, f"{outcome} by you")
+    resolve_threat(game, threat, f"{outcome} by you")
     message = f"You have {outcome} {threat['name']}."
     game.alert("Threat Dealt With", message, note=True)
     if game.player_data["round"]["shuttle"]["state"] == "transit":
@@ -495,12 +530,17 @@ def hidden_hosts_aboard(game):
             if not threat["revealed"] and _made_the_shuttle(game, threat)]
 
 
+def _left_behind(threat):
+    if not threat["acts"]:
+        return NEVER_MOVED
+    return "left behind on the station" + ("" if threat["revealed"] else " without being found out")
+
+
 def _shuttle_leaves(game):
-    """Every loose threat that didn't make the shuttle stays on the station. The rest are aboard."""
-    for threat in loose_threats(game.player_data):
-        if not _made_the_shuttle(game, threat):
-            threat["fate"] = ("left behind on the station" if threat["revealed"]
-                              else "left behind on the station without being found out")
+    """Every threat that didn't make the shuttle stays on the station, which settles it. The rest are aboard."""
+    for threat in game.player_data["threats"]:
+        if threat["fate"] is None and not _made_the_shuttle(game, threat):
+            threat["fate"] = _left_behind(threat)
     _next_aboard(game)
 
 
@@ -529,11 +569,11 @@ def _next_aboard(game):
         if victim is None:
             break
         fighting_back = sum(can_work(npc) for npc in aboard)
-        crew.remove(victim)
+        crew_dies(game, victim, "killed aboard the shuttle before it was found out")
         threat["hp"] -= round(full_health * min(SHUTTLE_CREW_HIT_MAX, SHUTTLE_CREW_HIT * fighting_back))
         message = f"{name} goes for {victim['name']} ({victim['job']}) aboard the shuttle and kills them."
         if threat["hp"] <= 0:
-            _resolve(game, threat, "brought down by the crew aboard the shuttle")
+            resolve_threat(game, threat, "brought down by the crew aboard the shuttle")
             message += " The rest of the crew bring it down."
         game.alert("Crew Shuttle", message, kind="warning", note=True)
         if threat["fate"]:
@@ -545,13 +585,11 @@ def _next_aboard(game):
 
 def _host_jailed(game, member):
     """Jailing the crew member a hidden threat is passing as ends that threat before it strikes."""
-    threat = next((threat for threat in game.player_data["threats"]
-                   if threat["crew_name"] == member["name"] and not threat["revealed"] and threat["fate"] is None),
-                  None)
+    threat = hidden_threat_of(game.player_data, member)
     if threat is None:
         return
     member["held"] = True
-    _resolve(game, threat, "found out and jailed before it could strike")
+    resolve_threat(game, threat, "found out and jailed before it could strike")
     message = (f"{member['name']} ({member['job']}) was the {threat['type']} all along. "
                "They are being held for Central Command.")
     game.announce("Threat Caught", message, note=True)

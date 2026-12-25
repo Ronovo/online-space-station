@@ -18,11 +18,10 @@ from space_online.game.helper_methods.gas_mix import (
     pressure,
     readout,
     rupture,
-    standard_air,
     take,
     total_moles,
 )
-from space_online.game.objects.gases import AIR, CANISTER, GAS_TANK, GASES, ROOM_TEMP, STANDARD_PRESSURE
+from space_online.game.objects.gases import AIR, CANISTER, GAS_TANK, GASES, ROOM_TEMP
 
 
 def fuel_mix(fuel_share, total=100, temp=ROOM_TEMP, fuel="Plasma", oxidizer="Oxygen", **extra):
@@ -63,13 +62,6 @@ def test_a_full_canister_at_room_temperature_is_about_its_rated_pressure():
 def test_moles_at_fills_a_container_to_that_pressure():
     moles = moles_at(4500, CANISTER["volume"], 300)
     assert pressure(mix_of(AIR, moles, 300), CANISTER["volume"]) == pytest.approx(4500)
-
-
-def test_standard_air_is_breathable_air_at_standard_pressure_in_any_volume():
-    for volume in (70, 1000):
-        air = standard_air(volume)
-        assert fractions(air) == pytest.approx(AIR)
-        assert (pressure(air, volume), air["temp"]) == (pytest.approx(STANDARD_PRESSURE), 293)
 
 
 def test_pressure_doubles_with_moles_temperature_and_half_the_volume():

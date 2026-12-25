@@ -1,6 +1,6 @@
 {% extends "wiki/page.html" %}
 {% import "wiki/_macros.html" as w with context %}
-{% set e = facts.events %}
+{% set e = facts.job_events %}
 {% block page %}
 <h2>What you do</h2>
 <p>
@@ -35,7 +35,7 @@
     duty, for {{ e.ITEM_REQUEST_MIN_REWARD }}-{{ e.ITEM_REQUEST_MAX_REWARD }} credits.</li>
   <li><b>Bomb Test</b> (Atmospherics): Central Command wants a Small, Medium or Large blast tested. Build a transfer
     valve bomb of that size and run it on the Test Range, for
-    {% for size, credits in facts.bombs.RANGE_BOUNTY.items() %}{{ credits }}{{ ", " if not loop.last }}{% endfor %}
+    {{ facts.bombs.RANGE_BOUNTY.values()|join(", ") }}
     credits by size. See {{ w.link("Atmospherics") }}.</li>
 </ul>
 <p>See {{ w.link("Duties and Job Events") }}.</p>
@@ -44,8 +44,8 @@
 <ul>
   <li>Several compounds need things the dispenser doesn't have. Aloe and produce come from {{ w.link("Botany") }},
     spirits and juice from the {{ w.link("Bar") }}, and iron ore from the Miner in the {{ w.link("Mining") }} Bay.</li>
-  <li>Aloe Extract, Starch, Ethanol, Fruit Acid and Iron Powder come from putting other items through the processor
-    or into the dispenser. The {{ w.link("Chemistry") }} page lists what turns into what.</li>
+  <li>Aloe Extract, Starch, Iron Powder and juice come out of the processor. A juice goes into the dispenser as Fruit
+    Acid and an alcoholic drink as Ethanol. The {{ w.link("Chemistry") }} page lists what turns into what.</li>
   <li>Miracle Grow needs nothing but the dispenser, so it's the quickest request to fill.</li>
   <li>Try each rig at a low strength first. Only the right one gets any reaction, and a low strength can't overload
     the artifact.</li>

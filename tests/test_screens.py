@@ -1,15 +1,30 @@
 import re
 from pathlib import Path
 
+import pytest
 from flask import render_template_string
 from markupsafe import escape
 
-from helpers import board_shuttle, buttons, give, give_duty, html, in_room, menu_widgets, new_game
+from helpers import (
+    board_shuttle,
+    buttons,
+    give,
+    give_duty,
+    html,
+    in_room,
+    menu_widgets,
+    new_game,
+    open_station,
+    station,
+    threat,
+)
 from space_online.game.character_methods.character_creation import JOBS
+from space_online.game.helper_methods.antagonists import check_threat_encounter
 from space_online.game.helper_methods.combat import start_fight
 from space_online.game.helper_methods.hazards import set_hazard
-from space_online.game.helper_methods.rounds import ANTAGONIST
-from space_online.game.main import SPECIAL_ROOM_CLASSES
+from space_online.game.helper_methods.stock_market import record_trade
+from space_online.game.helper_methods.ui_panels import PANELS
+from space_online.game.main import ROOM_CLASSES
 from space_online.game.maps.donut import (
     BAR_KEY,
     BOTANY_KEY,
@@ -20,6 +35,8 @@ from space_online.game.maps.donut import (
 )
 from space_online.game.objects.items import get_item_definition
 
+PANEL_TEMPLATES = Path(__file__).resolve().parent.parent / "space_online" / "webapp" / "templates" / "panels"
+
 
 def as_json(app, value):
     """value as a button's data-args holds it."""
@@ -29,19 +46,29 @@ def as_json(app, value):
 
 def test_the_stock_market_shows_news_and_a_price_on_every_company(app):
     game = new_game()
-    game.market_engine.news = [{"company": "TechCorp", "direction": "down", "text": "TechCorp slips", "real": False}]
+    game.player_data["stock_market"]["news"] = [
+        {"company": "TechCorp", "direction": "down", "text": "TechCorp slips", "real": False}]
     game.player_data["stock_holdings"] = {"TechCorp": 4}
     game.open_panel("stock_market")
     page = html(app, game)
     assert '<p class="news-item trend-down">TechCorp slips</p>' in page
     assert '<span class="company-owned">x4</span>' in page
-    assert page.count('class="company-price"') == len(game.market_engine.companies)
+    assert page.count('class="company-price"') == len(game.player_data["stock_market"]["companies"])
     assert 'data-share-input' in page
+
+
+def test_the_trade_history_lists_what_was_bought_and_sold_each_cycle(app):
+    game = new_game()
+    record_trade(game.player_data, 1, "bought", "TechCorp", 2, 10.0, 20.0)
+    game.open_panel("trade_history")
+    page = html(app, game)
+    assert "Cycle 1:" in page and "TechCorp: 2 shares @ 10.00 cr each = 20.00 cr" in page
+    assert "BOUGHT:" in page and "SOLD:" not in page
 
 
 def test_the_stock_market_with_no_news_and_nothing_listed(app):
     game = new_game()
-    game.market_engine.news = []
+    game.player_data["stock_market"]["news"] = []
     game.open_panel("stock_market", ownership="owned")
     page = html(app, game)
     assert "No news this cycle." in page and "No companies match these filters." in page
@@ -50,7 +77,7 @@ def test_the_stock_market_with_no_news_and_nothing_listed(app):
 
 def test_the_stove_uses_the_mixers_page_with_its_own_words(app):
     game = in_room(KITCHEN_KEY, "Civilian", "Chef", "service_station")
-    game.player_data["service_window"]["stock"]["kitchen"] = {"Beer": 2}
+    game.player_data["service_window"]["stock"]["kitchen"] = {"drink_beer": 2}
     game.perform("room.show_mixer", {})
     page = html(app, game)
     for text in ("<h2>Chef&#39;s Stove</h2>", "<legend>Pan</legend>", "Clear Pan", "Cook Dish",
@@ -63,8 +90,7 @@ def test_the_food_menu_and_the_chefs_recipe_book(app):
     game.perform("room.show_menu", {})
     page = html(app, game)
     assert "<h2>Food Menu</h2>" in page and "Order Selected Dish" in page and "Bread Roll - free" in page
-    game.ui["panels"] = []
-    game.perform("room.show_recipes", {})
+    open_station(game, "service_station", "show_recipes")
     page = html(app, game)
     assert "<h2>Chef&#39;s Recipe Book</h2>" in page and "<b>Price:</b> 18 credits" in page
     assert "Ingredients List" not in page
@@ -79,8 +105,8 @@ def test_the_bartenders_recipe_book_keeps_its_ingredients_list(app):
 def test_the_service_window_from_both_sides(app):
     game = in_room(KITCHEN_KEY, "Civilian", "Chef", "service_station")
     window = game.player_data["service_window"]
-    window["requests"]["bar"] = {"Celery": 2}
-    window["stock"]["kitchen"] = {"Wine": 1}
+    window["requests"]["bar"] = {"celery": 2}
+    window["stock"]["kitchen"] = {"drink_wine": 1}
     game.perform("room.show_window", {})
     page = html(app, game)
     for text in ("<legend>Your Ingredients</legend>", "Put on the Window", "<legend>The Bartender Is Asking For</legend>",
@@ -97,12 +123,10 @@ def test_the_dispenser_the_formula_book_and_the_processor(app):
     game.perform("room.access_dispenser", {})
     page = html(app, game)
     assert "<h2>Chemical Dispenser</h2>" in page and "<legend>Beaker</legend>" in page and "Mix Compound" in page
-    game.ui["panels"] = []
-    game.perform("room.show_formulas", {})
+    open_station(game, "chemistry_station", "show_formulas")
     page = html(app, game)
     assert "<h2>Scientist&#39;s Formula Book</h2>" in page and "<b>Price:</b>" not in page
-    game.ui["panels"] = []
-    game.perform("room.access_processor", {})
+    open_station(game, "chemistry_station", "access_processor")
     page = html(app, game)
     assert "Becomes Starch" in page and "Nothing you are carrying can be processed." not in page
     game.perform("panel.process", {"index": 0})
@@ -142,12 +166,8 @@ def test_the_locker_room_and_a_fight_on_the_planet(app):
 
 
 def test_the_status_bar_and_a_stunned_antagonist(app):
-    game = new_game("Security", "Security Guard", mode=ANTAGONIST)
-    game.player_data["threats"] = [{
-        "type": "Wizard", "crew_name": None, "name": "the Wizard", "starts_at": 0, "next_act_at": 9999, "acts": 4,
-        "reveal_after": 2, "revealed": True, "hp": 45, "attack": (8, 15), "extra": ("burn", 6), "humanoid": True,
-        "location": {"x": 1, "y": 0}, "fate": None,
-    }]
+    wizard = threat(next_act_at=9999, acts=4, revealed=True, location={"x": 1, "y": 0})
+    game = station(wizard, department="Security", job="Security Guard")
     game.player_data["round"]["shuttle"].update(state="called", until=120, called_at=0, travel=120)
     page = html(app, game)
     for text in ('class="status-bar alert-red"', "ALERT: RED", "Shift T+0m", "Shuttle docks in 2m 0s",
@@ -155,8 +175,8 @@ def test_the_status_bar_and_a_stunned_antagonist(app):
         assert text in page, text
     for item_id, side in (("stun_baton", "left"), ("handcuffs", "right")):
         game.player_data["hands"][side] = get_item_definition(item_id)
-    start_fight(game, "threat", {"name": "the Wizard", "hp": 45, "attack": (8, 15), "extra": ("burn", 6),
-                                 "humanoid": True}, "The Wizard is here!", threat=0)
+    game.player_data["location"] = dict(wizard["location"])
+    check_threat_encounter(game)
     game.perform("fight.stun", {})
     page = html(app, game)
     assert ">Stun</button>" in page and ">Cuff</button>" in page and "Stunned for 1 more" in page
@@ -186,16 +206,50 @@ def test_the_duties_panel_lists_what_is_waiting_or_says_nothing_is(app):
     assert ">Approve</button>" in page and ">Deny</button>" in page
 
 
-def test_every_list_in_a_panel_keeps_its_scroll_position():
-    panels = Path(__file__).resolve().parent.parent / "space_online" / "webapp" / "templates" / "panels"
-    unkeyed = [f"{template.name}: {tag}" for template in sorted(panels.glob("*.html"))
-               for tag in re.findall(r'<[^>]*class="listbox[^>]*>', template.read_text(encoding="utf-8"))
-               if "data-scroll-key=" not in tag]
-    assert unkeyed == []
+def test_every_list_in_a_panel_is_drawn_by_the_macro_that_keeps_its_scroll_position(app):
+    by_hand = [template.name for template in sorted(PANEL_TEMPLATES.glob("*.html"))
+               if 'class="listbox' in template.read_text(encoding="utf-8")]
+    assert by_hand == []
+    game = new_game()
+    game.open_panel("inventory")
+    assert '<div class="listbox tall" data-scroll-key="inventory">' in html(app, game)
+
+
+@pytest.mark.parametrize("panel, message", [
+    ("inventory", "Your inventory is empty."),
+    ("holdings", "You don&#39;t own any company stocks."),
+    ("jail", "No prisoners in jail."),
+    ("bomb_range", "You carry no Transfer Valve Bomb."),
+    ("bomb_range", "No tests run yet."),
+    ("teleporter", "Nothing sent yet."),
+    ("storage_locker", "Your inventory is empty."),
+    ("botany_vending", "You don't have any botany items."),
+    ("cargo_orders", "Nothing is on its way."),
+    ("cargo_orders", "No supply requests are waiting."),
+    ("order_request", "You have no requests open."),
+])
+def test_an_empty_list_says_so_in_the_one_muted_style(app, panel, message):
+    game = new_game()
+    game.open_panel(panel)
+    assert re.search(rf'<(div|p) class="list-empty">{re.escape(message)}</\1>', html(app, game))
+
+
+def test_a_list_with_rows_shows_them_and_not_its_empty_message(app):
+    game = give(new_game(), "snack")
+    game.open_panel("inventory")
+    page = html(app, game)
+    assert ">Snack</button>" in page and "list-empty" not in page
+
+
+def test_every_field_in_a_panel_has_an_id_to_be_kept_by():
+    unnamed = [f"{template.name}: {tag}" for template in sorted(PANEL_TEMPLATES.glob("*.html"))
+               for tag in re.findall(r"<(?:input|select|textarea)\b[^>]*>", template.read_text(encoding="utf-8"))
+               if " id=" not in tag]
+    assert unnamed == []
 
 
 def test_a_room_menu_holds_only_what_it_shows_for_every_job_in_every_room(app):
-    rooms = [room.DOOR_KEY for name, room in SPECIAL_ROOM_CLASSES.items() if name != "Quarters"]
+    rooms = [key for key in ROOM_CLASSES if key != QUARTERS_KEY]
     for job, details in JOBS.items():
         for room_key in rooms:
             for room_mode in ("menu", "options"):
@@ -236,8 +290,8 @@ def test_a_panel_shows_its_feedback_line_only_with_a_message(app):
         with app.test_request_context():
             return render_template_string('{% import "game/_ui.html" as ui %}{{ ui.feedback(fb) }}', fb=fb).strip()
 
-    assert feedback_line(None) == feedback_line({"text": "", "color": "white"}) == ""
-    assert feedback_line({"text": "Done.", "color": "white"}) == '<p class="feedback" style="color: white">Done.</p>'
+    assert feedback_line(None) == feedback_line({"text": "", "tone": "info"}) == ""
+    assert feedback_line({"text": "Done.", "tone": "info"}) == '<p class="feedback tone-info">Done.</p>'
 
 
 LIST_PANELS = ("notes", "pda_messages", "duties", "incident_log", "ore_log", "crew_manifest", "coffee_recipes",
@@ -254,20 +308,51 @@ def test_every_list_panel_has_its_one_close_button_above_the_list(app):
 
 
 # Panels whose way out is one of the choices on a short prompt or menu, and the alert that must be acknowledged.
-WAY_OUT_IN_THE_CHOICES = ("charge.html", "computer.html", "equip_hand.html", "file_edit.html", "item_actions.html",
-                          "oxygen_announcement.html", "pda.html", "put_back_tools.html")
+WAY_OUT_IN_THE_CHOICES = {"charge", "computer", "equip_hand", "file_edit", "item_actions", "oxygen_announcement",
+                          "pda", "put_back_tools"}
 
 
 def test_every_other_panel_has_its_way_out_in_the_header():
-    panels = Path(__file__).resolve().parent.parent / "space_online" / "webapp" / "templates" / "panels"
-    misplaced = [template.name for template in sorted(panels.glob("[!_]*.html"))
-                 if template.name not in WAY_OUT_IN_THE_CHOICES
-                 and ("ui.panel_header(" not in (text := template.read_text(encoding="utf-8")) or "close_btn" in text)]
-    assert misplaced == []
+    assert {name for name, panel in PANELS.items() if panel["close_label"] is None} == WAY_OUT_IN_THE_CHOICES
+    closes_itself = {template.stem for template in PANEL_TEMPLATES.glob("*.html")
+                     if "close_btn" in template.read_text(encoding="utf-8")}
+    assert closes_itself == WAY_OUT_IN_THE_CHOICES - {"oxygen_announcement"}
+
+
+def panel_header(page):
+    """The heading of the panel on the page, and the label and action of each button beside it."""
+    header = page.split('class="panel-header"', 1)[1].split("</div>", 1)[0]
+    return (re.search("<h2>(.*)</h2>", header).group(1),
+            [(label, action) for action, label in re.findall(r'data-action="([^"]+)"[^>]*>([^<]+)</button>', header)])
+
+
+@pytest.mark.parametrize("panel, state, title, header_buttons", [
+    ("crew_manifest", {}, "Crew Manifest", [("Close", "game.close_panel")]),
+    ("engineering_panel", {}, "Engineering Panel", [("Close Panel", "game.close_panel")]),
+    ("fabricator", {}, "Fabricator", [("Close", "game.close_panel")]),
+    ("station_status", {}, "Station Status", [("Close", "game.close_panel")]),
+    ("planter_rows", {}, "View Plants", [("Close", "game.close_panel")]),
+    ("planter_row", {"row": 1}, "Viewing Plants - Row 2", [("Back", "panel.back")]),
+    ("duties", {}, "Duties: Staff Assistant", [("Close", "game.close_panel")]),
+    ("oxygen_announcement", {}, "STATION-WIDE EMERGENCY ANNOUNCEMENT", []),
+    ("computer", {}, "Computer Terminal", []),
+    ("stock_market", {}, "Stock Market", [("Back to Computer", "game.close_panel")]),
+    ("stock_market", {"read_only": True}, "Stock Market", [("Back to PDA", "game.close_panel")]),
+    ("crew_vitals", {"details": True}, "Crew Vitals Monitor",
+     [("Hide Details", "panel.toggle_details"), ("Close", "game.close_panel")]),
+])
+def test_a_panel_is_headed_once_by_the_title_its_tab_shows(app, panel, state, title, header_buttons):
+    game = new_game()
+    game.open_panel(panel, **state)
+    assert game.view()["title"] == title
+    page = html(app, game)
+    assert panel_header(page) == (str(escape(title)), header_buttons)
+    assert page.count("<h2>") == 1 and "<h1" not in page
 
 
 def test_only_raw_text_keeps_its_line_breaks_in_a_text_box():
-    css = (Path(__file__).resolve().parent.parent / "space_online" / "webapp" / "static" / "style.css").read_text()
+    css = (Path(__file__).resolve().parent.parent / "space_online" / "webapp" / "static" / "style.css").read_text(
+        encoding="utf-8")
     assert "white-space" not in re.search(r"\n\.text-block \{([^}]*)\}", css).group(1)
     assert "pre.text-block { white-space: pre-wrap; }" in css
 
@@ -279,7 +364,7 @@ def test_the_floor_and_navigation_sit_in_the_bottom_block_above_the_menu(app):
             game.player_data["location"] = {"x": 0, "y": 0}
         game.floor_here().append(dict(get_item_definition("snack")))
         page = html(app, game)
-        screen = page[page.index('<section class="screen"'):page.index("</section>", page.index("system-menu"))]
+        screen = page[page.index('<section class="screen '):page.index("</section>", page.index("system-menu"))]
         parts = ['class="screen-desc"', 'class="screen-bottom"', 'class="floor"', 'class="stack system-menu"']
         if location is None:
             parts.insert(3, 'class="nav-grid"')
@@ -300,6 +385,7 @@ def save_and_exit(page):
 
 def test_save_and_exit_is_only_in_the_status_bar_and_only_in_the_hallway_and_quarters(app):
     hallway = new_game()
+    hallway.player_data["location"] = {"x": 0, "y": 0}
     quarters = in_room(QUARTERS_KEY)
     room = in_room(BAR_KEY, "Civilian", "Bartender", "menu")
     pages = [html(app, game) for game in (hallway, quarters, room)]
@@ -341,3 +427,33 @@ def test_the_shuttles_sections_its_head_count_and_its_coffee_machine(app):
     for text in ("<h2>Coffee Machine</h2>", "<legend>In the Machine</legend>", "Clear Machine", ">Brew</button>",
                  ">Coffee Grounds</button>", "Put coffee grounds and water in the machine, then brew."):
         assert text in page, text
+
+
+def test_save_and_exit_goes_away_while_a_panel_is_open(app):
+    for game in (new_game(), in_room(QUARTERS_KEY)):
+        assert save_and_exit(html(app, game)) == (True, False)
+        game.perform("game.character_sheet", {})
+        assert save_and_exit(html(app, game)) == (False, False)
+        assert game.view()["can_save_and_exit"] is False
+
+
+@pytest.mark.parametrize("panel", ["ore_counter", "botany_vending", "cargo_orders", "order_request", "food_menu"])
+def test_every_shop_shows_credits_to_the_cent(app, panel):
+    game = new_game()
+    game.player_data["credits"] = 20.01 - 20
+    game.open_panel(panel)
+    assert '<p class="center">Your credits: 0.01</p>' in html(app, game)
+
+
+def test_a_sale_leaves_credits_to_the_cent():
+    game = in_room(MINING_KEY)
+    game.player_data["credits"] = 20.01
+    game.perform("room.buy_ore", {})
+    game.perform("panel.buy", {"item_id": "iron_ore"})
+    assert game.player_data["credits"] == 0.01
+
+
+def test_the_trade_history_says_so_when_nothing_has_been_traded(app):
+    game = new_game()
+    game.open_panel("trade_history")
+    assert "<p>No trade history available.</p>" in html(app, game)

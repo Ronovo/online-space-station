@@ -19,7 +19,7 @@ import math
 
 from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.atmos import (
-    CANISTER_FILL,
+    CANISTER_MOLES,
     blast_hurts,
     connect,
     dispense_into,
@@ -30,7 +30,7 @@ from space_online.game.helper_methods.atmos import (
 from space_online.game.helper_methods.hazards import start_hazard
 from space_online.game.helper_methods.station_air import LONGEST_SHIFT_SECONDS
 from space_online.game.maps.donut import ENGINEERING_KEY
-from space_online.game.objects.gases import CANISTER, GASES, ROOM_TEMP
+from space_online.game.objects.gases import ROOM_TEMP
 
 BAY_SLOTS = 4
 # line -> (its name on the panel, the role of the gas it feeds, the gas a fresh canister for it holds)
@@ -39,7 +39,6 @@ BURN_CHAMBER = {"volume": 100, "rated": 15000}
 SETTING_RANGES = {"mixer": 100, "injection": 10, "coolant": 10}
 # The NPC Engineer's setting: the clean mix, low injection and full coolant. It never overheats on any mixture.
 SAFE_SETTINGS = {"mixer": 40, "injection": 2, "coolant": 10}
-CANISTER_MOLES = gas_mix.moles_at(CANISTER_FILL, CANISTER["volume"], ROOM_TEMP)
 # Mol a second for each step of injection, so that at the safe setting the starting Oxygen canister lasts the longest
 # shift with half as much again in hand.
 INJECTION_STEP = CANISTER_MOLES / (1.5 * LONGEST_SHIFT_SECONDS * SAFE_SETTINGS["injection"]
@@ -110,10 +109,6 @@ def engine_output(engine):
     return min(OUTPUT_CAP, OUTPUT_PER_K * max(0.0, engine["hot"] - engine["cold"]))
 
 
-def _role_moles(mix, role):
-    return sum(moles for gas, moles in mix["moles"].items() if GASES[gas]["role"] == role)
-
-
 def running_low(canister):
     return gas_mix.total_moles(canister["mix"]) < LOW_MOLES
 
@@ -122,8 +117,8 @@ def spare(engine, line):
     """The unconnected canister in the bay holding the most gas for `line`, unless even that one is nearly empty."""
     role = LINES[line][1]
     unconnected = [canister for canister in engine["canisters"] if canister and not canister["port"]]
-    best = max(unconnected, key=lambda canister: _role_moles(canister["mix"], role), default=None)
-    return best if best is not None and _role_moles(best["mix"], role) >= LOW_MOLES else None
+    best = max(unconnected, key=lambda canister: gas_mix.role_moles(canister["mix"], role), default=None)
+    return best if best is not None and gas_mix.role_moles(best["mix"], role) >= LOW_MOLES else None
 
 
 def fit_lines(engine):
@@ -190,8 +185,7 @@ def hint(engine):
         return "Hot loop near its limit."
     if not engine["running"]:
         return "Not running."
-    fuel, oxidizer = _role_moles(engine["chamber"], "fuel"), _role_moles(engine["chamber"], "oxidizer")
-    balance = (fuel / gas_mix.FUEL_PARTS) / (oxidizer / gas_mix.OXIDIZER_PARTS) if oxidizer else math.inf
+    balance = gas_mix.balance(engine["chamber"])
     if balance > 1 + CLEAN_BAND:
         return "Burning rich: unburnt fuel in the exhaust."
     if balance < 1 - CLEAN_BAND:
@@ -205,7 +199,7 @@ def _inject(engine, seconds):
     for line, share in (("fuel", settings["mixer"] / 100), ("oxidizer", 1 - settings["mixer"] / 100)):
         canister = port_canister(engine, line)
         if canister is not None:
-            gas_mix.merge(engine["chamber"], gas_mix.take(canister["mix"], total * share))
+            gas_mix.move(canister["mix"], engine["chamber"], total * share)
 
 
 def _level(capacity, other):
@@ -242,14 +236,14 @@ def step_engine(engine, seconds):
     joules = gas_mix.burn(chamber, seconds, spark=engine["running"])
     _move_heat(engine, seconds)
     if not stalled:
-        gas_mix.take(chamber, gas_mix.total_moles(chamber) * min(1.0, EXHAUST_SHARE * seconds))
+        gas_mix.take_share(chamber, min(1.0, EXHAUST_SHARE * seconds))
     if engine["running"] and engine["hot"] > HOT_LIMIT:
         engine["damage"] = min(100.0, engine["damage"] + OVERHEAT_DAMAGE * seconds)
     return joules
 
 
-def _warn(game, message, kind="warning"):
-    game.alert("Combustion Engine", message, kind=kind)
+def _warn(game, message, kind="warning", note=None):
+    game.alert("Combustion Engine", message, kind=kind, note=note)
 
 
 def _fail(game, engine):
@@ -263,8 +257,7 @@ def _fail(game, engine):
                    f"repaired.{blast_hurts(game, ENGINEERING_KEY)}")
     else:
         message = "The combustion chamber gives out. The engine shuts down until it is repaired."
-    _warn(game, message, kind="error")
-    game.add_note(message)
+    _warn(game, message, kind="error", note=True)
     start_hazard(game, ENGINEERING_KEY, "breach" if burst else "fire")
 
 
@@ -284,8 +277,8 @@ def _report(game, engine, before, joules, seconds):
             _warn(game, f"The combustion chamber is at {level}% damage.")
     if engine["running"] and joules < FLAME_OUT_JOULES * seconds:
         engine["running"] = False
-        _warn(game, "The engine flames out: there is nothing left in the chamber to burn.")
-        game.add_note("The combustion engine flamed out.")
+        _warn(game, "The engine flames out: there is nothing left in the chamber to burn.",
+              note="The combustion engine flamed out.")
     if before["damage"] < 100 <= engine["damage"]:
         _fail(game, engine)
 

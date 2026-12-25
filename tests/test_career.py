@@ -1,6 +1,21 @@
 import pytest
 
-from helpers import act, at, ctx, in_room, last_message, new_game, notes, open_station, post, register, start_round
+from helpers import (
+    act,
+    at,
+    ctx,
+    in_room,
+    last_message,
+    load,
+    messages,
+    new_game,
+    notes,
+    open_station,
+    post,
+    register,
+    start_round,
+    user_id,
+)
 from space_online.game.character_methods.character_creation import (
     JOBS,
     MAX_NAME_LENGTH,
@@ -9,6 +24,7 @@ from space_online.game.character_methods.character_creation import (
 )
 from space_online.game.helper_methods.career import (
     HEAD_JOB,
+    LADDER,
     PAY_INTERVAL_SECONDS,
     REGULAR_JOBS,
     REVIVE_BASE_COST,
@@ -58,9 +74,9 @@ def test_a_career_starts_at_the_bottom():
 def test_every_job_pays_a_tenth_of_its_starting_credits_and_the_ladder_runs_in_pay_order():
     assert (job_salary(START_JOB), job_salary("Bartender"), job_salary("Chef"), job_salary("Botanist"),
             job_salary(TOP_JOB)) == (100, 150, 200, 250, 1000)
-    pay = [job_salary(job) for job in (START_JOB, *REGULAR_JOBS, HEAD_JOB, TOP_JOB)]
+    pay = [job_salary(job) for job in LADDER]
     assert pay == sorted(pay)
-    assert set((START_JOB, *REGULAR_JOBS, HEAD_JOB, TOP_JOB)) == set(JOBS)
+    assert (LADDER[0], LADDER[-2:], set(LADDER)) == (START_JOB, (HEAD_JOB, TOP_JOB), set(JOBS))
 
 
 def test_a_career_starts_shifts_in_the_jobs_it_has_unlocked():
@@ -69,8 +85,7 @@ def test_a_career_starts_shifts_in_the_jobs_it_has_unlocked():
     assert locked_regular_jobs(career(unlocked=list(REGULAR_JOBS[1:]))) == [REGULAR_JOBS[0]]
     assert unlocked_jobs(career(unlocked=list(REGULAR_JOBS[1:]))) == [START_JOB, *REGULAR_JOBS[1:]]
     assert unlocked_jobs(career(unlocked=list(REGULAR_JOBS))) == [START_JOB, *REGULAR_JOBS, HEAD_JOB]
-    assert unlocked_jobs(career(unlocked=list(REGULAR_JOBS), captain=True)) == [
-        START_JOB, *REGULAR_JOBS, HEAD_JOB, TOP_JOB]
+    assert unlocked_jobs(career(unlocked=list(REGULAR_JOBS), captain=True)) == list(LADDER)
 
 
 def test_a_career_shift_brings_the_careers_credits_and_starts_only_in_an_unlocked_job():
@@ -84,7 +99,7 @@ def test_a_career_shift_brings_the_careers_credits_and_starts_only_in_an_unlocke
 def test_a_career_is_paid_its_jobs_salary_every_ten_minutes():
     game = SpaceStationGame(start_career_shift(career(unlocked=["Chef"]), "Chef"))
     pay_salary(at(game, PAY_INTERVAL_SECONDS - 1))
-    assert (game.player_data["credits"], game._messages) == (1000, [])
+    assert (game.player_data["credits"], messages(game)) == (1000, [])
     pay_salary(at(game, PAY_INTERVAL_SECONDS))
     assert game.player_data["credits"] == 1200
     assert last_message(game) == ("Payday", "Your Chef salary has been paid: 200 credits.")
@@ -111,7 +126,7 @@ def test_no_salary_is_paid_once_the_shuttle_has_left_the_station():
     game = SpaceStationGame(start_career_shift(career(), START_JOB))
     game.player_data["round"]["shuttle"]["state"] = "transit"
     pay_salary(at(game, 5 * PAY_INTERVAL_SECONDS))
-    assert (game.player_data["credits"], game.player_data["round"]["salary_paid"], game._messages) == (1000, 0, [])
+    assert (game.player_data["credits"], game.player_data["round"]["salary_paid"], messages(game)) == (1000, 0, [])
     game.player_data["round"]["shuttle"]["state"] = "docked"
     pay_salary(game)
     assert game.player_data["round"]["salary_paid"] == 5 * job_salary(START_JOB)
@@ -206,9 +221,9 @@ def test_access_control_offers_a_career_every_job_it_can_be_given_locked_or_not(
     game = SpaceStationGame(start_career_shift(career(), START_JOB))
     game.player_data["location"] = location_from_key(BRIDGE_KEY)
     game.open_panel("access_request")
-    assert game.view()["panel"]["ctx"]["jobs"] == REQUESTABLE_JOBS
+    assert ctx(game)["jobs"] == REQUESTABLE_JOBS
     game.perform("panel.select", {"job": TOP_JOB})
-    assert game.view()["panel"]["ctx"]["selected"] is None
+    assert ctx(game)["selected"] is None
     game.perform("panel.select", {"job": "Doctor"})
     game.perform("panel.submit", {})
     assert game.player_data["access_request"]["requested_job"] == "Doctor"
@@ -225,15 +240,11 @@ def test_security_issues_its_kit_from_the_armory_and_the_fabricator_makes_the_re
     fabricating = in_room(ENGINEERING_KEY, "Security", "Security Guard")
     fabricating.perform("room.access_fabricator", {})
     fabricating.perform("panel.category", {"name": "Weapon"})
-    assert ctx(fabricating)["item_names"] == ["Crowbar (2 ore)", "Combat Knife (3 ore)", "Fire Axe (4 ore)"]
+    assert [row["label"] for row in ctx(fabricating)["item_rows"]] == [
+        "Crowbar (2 ore)", "Combat Knife (3 ore)", "Fire Axe (4 ore)"]
 
     visitor = open_station(in_room(SECURITY_KEY), "security_station", "open_armory")
     assert visitor.player_data["inventory"] == []
-
-
-def user_id(app):
-    with app.app_context():
-        return db.get_user_by_name("pilot")["id"]
 
 
 def change_save(app, change):
@@ -243,11 +254,6 @@ def change_save(app, change):
 
     with app.app_context():
         assert db.update_character(user_id(app), run)
-
-
-def load(app):
-    with app.app_context():
-        return db.load_save(user_id(app))[0]
 
 
 SURVIVED = {"survived": True, "cause": "reached Central Command", "seconds": 1500}
@@ -278,12 +284,26 @@ def test_starting_a_career_from_the_lobby(client, app):
     assert b'value="Persistent Pat"' in lobby
 
 
+def test_career_changes_from_the_lobby_leave_the_round_in_progress_as_it_was(client, app):
+    register(client)
+    start_round(client)
+    act(client, action="game.character_sheet")
+    post(client, "/career/new", name="Ada")
+    assert "<h2>Character Sheet</h2>" in act(client, action="tick").get_json()["html"]
+    change_save(app, lambda save: save["career"].update(pick_owed=True))
+    post(client, "/career/unlock", job=REGULAR_JOBS[0])
+    assert load(app)["career"]["unlocked"] == [REGULAR_JOBS[0]]
+    assert "<h2>Character Sheet</h2>" in act(client, action="tick").get_json()["html"]
+
+
 def test_the_lobby_lists_the_unlocked_jobs_then_folds_the_locked_ones_under_them(client, app):
     start_career(client)
     lobby = client.get("/").data.decode()
     ladder = lobby[lobby.index('<ol class="ladder">'):lobby.index("</details>")]
     unlocked, _, locked = ladder.partition("<details>")
     assert "Staff Assistant" in unlocked and "Bartender" not in unlocked and "ladder-locked" not in unlocked
+    salary = JOBS["Staff Assistant"]["credits"] // 10
+    assert f"<span>Staff Assistant</span><span>{salary} cr / 10 min</span>" in unlocked
     assert "Show 11 locked jobs" in locked and all(job in locked for job in ("Bartender", "Chef", "Captain"))
     assert "Staff Assistant" not in locked and "ladder-open" not in locked
     assert ">Unlocked<" not in ladder and ">Locked<" not in ladder

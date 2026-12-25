@@ -5,17 +5,13 @@
   <h1>Register</h1>
   <p class="muted">Each account has one character. Your progress is saved to it automatically.</p>
   <form method="post" class="form-stack">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {{ csrf_field() }}
     <label>Username
       <input type="text" name="username" value="{{ username }}" autocomplete="username"
-             minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]{3,32}" required autofocus>
+             minlength="{{ limits.min_username }}" maxlength="{{ limits.max_username }}"
+             pattern="{{ limits.username_pattern }}" required autofocus>
     </label>
-    <label>Password
-      <input type="password" name="password" autocomplete="new-password" minlength="6" maxlength="128" required>
-    </label>
-    <label>Confirm Password
-      <input type="password" name="confirm_password" autocomplete="new-password" minlength="6" maxlength="128" required>
-    </label>
+    {% with label = "Password" %}{% include "_password_fields.html" %}{% endwith %}
     {% include "_security_fields.html" %}
     <button class="btn btn-primary" type="submit">Create Account</button>
   </form>

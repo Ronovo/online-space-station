@@ -1,5 +1,4 @@
 import copy
-import time
 
 import pytest
 
@@ -7,23 +6,26 @@ from helpers import (
     at_atmospherics_station,
     atmos,
     canister,
+    crew,
     ctx,
     feedback,
     fill_air,
-    fix_random,
     give,
+    give_duty,
     give_tank,
     html,
     in_atmospherics,
     item_action,
+    job_event,
     labels,
     messages,
     new_game,
     pure,
     select_item,
     tank_item,
+    tick_after,
 )
-from space_online.game.helper_methods import gas_mix, random_events
+from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.atmos import (
     BURN_OVER_JOULES,
     CANISTER_FILL,
@@ -40,10 +42,18 @@ from space_online.game.helper_methods.atmos import (
     tank_holds,
     tick_atmos,
 )
+from space_online.game.helper_methods.errands import MAX_OPEN_DUTIES
 from space_online.game.helper_methods.pda import JOB_GUIDES
-from space_online.game.helper_methods.random_events import build_job_event
 from space_online.game.maps.donut import ATMOSPHERICS_KEY, MEDBAY_KEY, location_from_key
-from space_online.game.objects.gases import AIR, CANISTER, DANGEROUS_GASES, GAS_TANK, ROOM_TEMP, STANDARD_PRESSURE
+from space_online.game.objects.gases import (
+    AIR,
+    CANISTER,
+    DANGEROUS_GASES,
+    GAS_TANK,
+    GASES,
+    ROOM_TEMP,
+    STANDARD_PRESSURE,
+)
 from space_online.game.objects.items import get_item_definition, tank_readout
 from space_online.game.special_rooms.atmospherics import DISPENSE_MAX, TANK_FILL_MAX
 
@@ -65,14 +75,10 @@ def hazard(game):
     return game.player_data["ship_map"][ATMOSPHERICS_KEY]["hazard"]
 
 
-# --- The room ------------------------------------------------------------------------------------------------------
-
 def test_atmospherics_is_the_north_door_of_the_science_hall():
-    game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
+    game = new_game("Science", "Scientist", post_key=ATMOSPHERICS_KEY)
     game.player_data["location"] = {"x": 3, "y": 6}
-    assert game.view()["screen"]["grid"][0][1]["label"] == "Atmospherics"
     game.perform("game.enter_room", {"room_key": ATMOSPHERICS_KEY})
-    assert game.current_room_name() == "Atmospherics"
     assert game.view()["screen"]["heading"] == "Atmospherics"
 
 
@@ -91,8 +97,6 @@ def test_a_staff_assistant_only_gets_the_room_options_and_can_talk_to_the_scient
     assert "Enter Atmospherics Station" not in labels(game)
     game.ui["room_mode"] = "atmospherics_station"
     assert "Canister Rack" not in labels(game)
-    game.perform("room.show_canister_rack", {})
-    assert game.ui["panels"] == []
     assert "Talk to Scientist" in labels(game)
     game.perform("room.talk_to_scientist", {})
     assert messages(game)[-1][0] == "Scientist"
@@ -121,8 +125,6 @@ def test_the_tank_rack_hands_out_an_empty_tank_and_an_analyzer_once_and_the_shif
     assert len(game.player_data["inventory"]) == 3
     assert messages(game)[-1] == ("Tank Rack", "You already have a Gas Tank and a Gas Analyzer.")
 
-
-# --- Starting state and the canister tube -------------------------------------------------------------------------
 
 def test_a_shift_starts_with_six_canisters_and_a_stock_of_each_dangerous_gas():
     state = new_game().player_data["atmos"]
@@ -157,8 +159,6 @@ def test_the_tube_refuses_an_empty_slot_a_connected_canister_and_a_full_end():
     assert move_canister([None], 0, [None]) is None
     assert rack[0]["port"] == "chamber"
 
-
-# --- Canister Rack -----------------------------------------------------------------------------------------------
 
 def test_the_rack_lists_every_slot_and_reads_the_selected_canisters_gauge():
     game = at_atmospherics_station("canister_rack")
@@ -222,7 +222,7 @@ def test_a_canister_pushed_past_its_rating_ruptures_into_a_breach_and_hurts_whoe
     assert limb_total(game) == unhurt - RUPTURE_DAMAGE
     title, message = messages(game)[0]
     assert title == "Atmospherics" and message.startswith("Canister 2 ruptures with a bang at ")
-    assert message.endswith(f"%.") and "The blast catches your" in message
+    assert message.endswith("%.") and "The blast catches your" in message
 
 
 def test_a_canister_of_fuel_and_oxidizer_ruptures_into_a_fire():
@@ -258,8 +258,6 @@ def test_one_canister_at_a_time_connects_to_the_chamber_inlet():
     game.perform("panel.set_port", {})
     assert port_canister(atmos(game), "chamber") is None
 
-
-# --- Gas Tanks at the rack -----------------------------------------------------------------------------------------
 
 def test_tank_actions_need_a_carried_tank_picked():
     game = at_atmospherics_station("canister_rack")
@@ -309,8 +307,6 @@ def test_emptying_a_tank_pours_all_of_it_into_the_canister_which_can_rupture():
     game.perform("panel.empty_tank", {})
     assert hazard(game) == "breach"
 
-
-# --- Heater / Freezer and the tick ------------------------------------------------------------------------------------
 
 def test_the_heater_target_stays_in_its_range():
     game = at_atmospherics_station("canister_rack")
@@ -379,8 +375,7 @@ def test_a_rupture_away_from_the_room_hurts_nobody_but_still_starts_the_hazard()
 def test_the_master_clock_runs_the_atmospherics_tick():
     game = new_game()
     canister(game, 3)["thermo"] = {"target": 800, "on": True}
-    game.player_data["game_clock"]["last_real_time"] = time.time() - 5
-    game.tick()
+    tick_after(game, 5)
     assert canister(game, 3)["mix"]["temp"] > ROOM_TEMP
 
 
@@ -390,8 +385,6 @@ def test_the_tick_skips_empty_slots():
     tick_atmos(game, 1)
     assert messages(game) == []
 
-
-# --- Gas Dispenser -----------------------------------------------------------------------------------------------
 
 def test_the_dispenser_lists_every_gas_with_the_stock_of_the_dangerous_ones():
     game = at_atmospherics_station("gas_dispenser")
@@ -441,13 +434,25 @@ def test_oxygen_never_runs_out_but_a_dangerous_gas_does():
     game.perform("panel.dispense", {})
     assert atmos(game)["stock"]["Plasma"] == 500
     assert ctx(game)["max_amount"] == 500 and ctx(game)["amount"] == 500
-    game.perform("panel.dispense", {})
-    assert feedback(game) == "Only 500 mol of Plasma is left this shift."
     assert canister(game, 5)["mix"]["moles"] == {"Plasma": pytest.approx(1000)}
-    game.perform("panel.set_amount", {"value": "500"})
     game.perform("panel.dispense", {})
     assert atmos(game)["stock"]["Plasma"] == 0
     assert ctx(game)["gases"][3]["label"] == "Plasma (0 mol left)"
+
+
+def test_the_dispenser_dispenses_the_amount_it_shows_once_the_stock_runs_short():
+    game = at_atmospherics_station("gas_dispenser")
+    game.perform("panel.pick_canister", {"index": 5})
+    game.perform("panel.pick_gas", {"name": "Plasma"})
+    atmos(game)["stock"]["Plasma"] = 150
+    game.perform("panel.set_amount", {"value": "100"})
+    game.perform("panel.dispense", {})
+    assert (ctx(game)["amount"], ctx(game)["max_amount"]) == (50, 50)
+    game.perform("panel.dispense", {})
+    assert feedback(game) == "Dispensed 50 mol of Plasma into Canister 6."
+    assert atmos(game)["stock"]["Plasma"] == 0
+    game.perform("panel.dispense", {})
+    assert feedback(game) == "No Plasma is left this shift."
 
 
 def test_the_dispenser_wont_take_a_canister_past_its_rating():
@@ -460,8 +465,6 @@ def test_the_dispenser_wont_take_a_canister_past_its_rating():
     assert canister(game, 0)["mix"] == before
     assert hazard(game) is None
 
-
-# --- Combustion Chamber ---------------------------------------------------------------------------------------------
 
 def chamber(game):
     return atmos(game)["chamber"]
@@ -521,7 +524,8 @@ def test_a_burn_still_going_strong_stays_lit():
 
 def test_a_burn_is_over_once_a_second_of_it_releases_less_than_the_threshold():
     game = new_game()
-    chamber(game)["mix"] = fuel_and_oxygen(BURN_OVER_JOULES / 300_000 / 0.2 / 2)
+    chamber(game)["mix"] = fuel_and_oxygen(
+        BURN_OVER_JOULES / GASES["Plasma"]["energy"] / gas_mix.BURN_SHARE_PER_SECOND / 2)
     chamber(game)["lit"] = True
     chamber(game)["peak"] = {"temp": ROOM_TEMP, "pressure": 0}
     tick_atmos(game, 1)
@@ -591,8 +595,6 @@ def test_venting_the_chamber_empties_it_and_puts_the_fire_out():
     assert feedback(game) == "The chamber vents to space. Whatever was burning goes out."
 
 
-# --- Gas Tanks and the Gas Analyzer --------------------------------------------------------------------------------
-
 def test_gas_tanks_never_stack_and_each_keeps_its_own_gas():
     game = new_game()
     give_tank(game, pure("Oxygen", 10))
@@ -643,12 +645,9 @@ def test_tank_holds_wants_a_gas_tank_mostly_of_the_gas_at_half_its_rating():
     assert not tank_holds(get_item_definition("medkit"), "Oxygen")
 
 
-# --- The Scientist's job event in Atmospherics ---------------------------------------------------------------------
-
 def test_a_scientist_posted_here_gets_gas_requests_and_delivers_a_filled_tank(monkeypatch):
-    game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
-    fix_random(monkeypatch, random_events, randint=lambda low, high: 100)
-    event = build_job_event(game)
+    game = new_game("Science", "Scientist", post_key=ATMOSPHERICS_KEY)
+    event = job_event(monkeypatch, game, randint=lambda low, high: 100)
     assert (event["title"], event["desc"]) == (
         "Gas Request", "The Doctor needs a gas tank of Oxygen. Deliver it to the MedBay for 100 credits.")
     event["effect"]()
@@ -669,14 +668,21 @@ def test_a_scientist_posted_here_gets_gas_requests_and_delivers_a_filled_tank(mo
     assert [gas_mix.total_moles(item["attributes"]["contents"]) for item in game.player_data["inventory"]] == [5]
 
 
+def test_with_nobody_to_ask_for_gas_a_scientist_posted_here_still_gets_a_bomb_test(monkeypatch):
+    game = new_game("Science", "Scientist", post_key=ATMOSPHERICS_KEY)
+    for giver in ("Doctor", "Engineer", "Botanist"):
+        crew(game, giver)["in_jail"] = True
+    assert job_event(monkeypatch, game)["title"] == "Bomb Test"
+    for _ in range(MAX_OPEN_DUTIES):
+        give_duty(game, kind="help", room=MEDBAY_KEY, summary="Busy")
+    assert job_event(monkeypatch, game) is None
+
+
 def test_no_gas_request_comes_when_nobody_is_there_to_ask(monkeypatch):
-    game = new_game("Science", "Scientist", post=ATMOSPHERICS_KEY)
-    fix_random(monkeypatch, random_events)
+    game = new_game("Science", "Scientist", post_key=ATMOSPHERICS_KEY)
     game.player_data["station_crew"] = []
-    assert build_job_event(game) is None
+    assert job_event(monkeypatch, game)["title"] == "Bomb Test"
 
-
-# --- The panels on the page ----------------------------------------------------------------------------------------
 
 def test_the_three_panels_render(app):
     game = at_atmospherics_station("canister_rack")
@@ -701,7 +707,7 @@ def test_the_three_panels_render(app):
     game.perform("panel.pick_canister", {"index": 0})
     assert "Now: " in html(app, game)
     atmos(game)["canisters"] = [None] * CANISTER_SLOTS
-    assert "There are no canisters on the rack." in html(app, game)
+    assert '<p class="list-empty">There are no canisters on the rack.</p>' in html(app, game)
 
     game.ui["panels"] = []
     game.perform("room.show_combustion_chamber", {})

@@ -4,9 +4,10 @@ from space_online.game.helper_methods.door_control import (
     toggle_door_lock,
 )
 from space_online.game.helper_methods.atmos import tank_index
+from space_online.game.helper_methods.credits import charge
 from space_online.game.helper_methods.lighting_helper import lighting_style
-from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, HAZARDS, fix_hazard, room_hazard
-from space_online.game.helper_methods.npc_movement import call_npc, crew_named
+from space_online.game.helper_methods.hazards import HAZARDS, fix_hazard, room_hazard
+from space_online.game.helper_methods.npc_movement import call_npc, crew_named, everyone
 from space_online.game.helper_methods.posts import ASLEEP, HAZARD, HURT, JAILED, holder_reason, post_status
 from space_online.game.helper_methods.power_constants import system_online
 from space_online.game.helper_methods.jail import (
@@ -31,6 +32,7 @@ from space_online.game.objects.items import (
     carried_or_held,
     get_item_definition,
     inventory_index,
+    item_name,
     remove_one_from_inventory,
 )
 
@@ -44,21 +46,29 @@ def button(label, action, **args):
     return {"kind": "button", "label": label, "action": action, "args": args}
 
 
-def text_line(text, *, color=None, style=None):
-    """Room menu widget: a line of text. style is None, 'title', 'italic' or 'status' (an italic status line)."""
-    return {"kind": "text", "text": text, "color": color, "style": style}
+def text_line(text, *, tone=None, style=None):
+    """Room menu widget: a line of text. style is None, 'title' or 'italic'."""
+    return {"kind": "text", "text": text, "tone": tone, "style": style}
 
 
-def room_action(fn=None, *, station=None):
+def room_action(fn=None, *, station=None, npc=None):
     """Allow a room method to be called from the client.
 
     station: a station-menu mode the player must be authorized for.
+    npc: the job of the crew member who must be at their post in the room and able to work, or a function of the
+    room that gives it.
+    An action that names both takes either. What it opens or asks closes again once neither holds.
     """
     def wrap(method):
         method.room_action = True
-        method.station_mode = station
+        method.station = station
+        method.npc = npc
         return method
     return wrap(fn) if fn is not None else wrap
+
+
+def back_button():
+    return button("Back to Station Menu", "room.set_mode", mode="menu")
 
 
 def member_named(game, name):
@@ -127,33 +137,57 @@ def npc_contact_widgets(game, job_name, room_key, *, talk_label=None, talk_actio
 
     unavailable = unavailable_text(game, holder, job_name, room_key)
     if unavailable:
-        return [text_line(unavailable, color="orange", style="status")]
+        return [text_line(unavailable, tone="warn", style="italic")]
 
     return [
-        text_line(absent_flavor or f"The {job_name} is away from their post.", color="lightgray", style="status"),
-        button(f"Call {holder.get('name', job_name)}", "room.call_npc", job=job_name),
+        text_line(absent_flavor or f"The {job_name} is away from their post.", tone="muted", style="italic"),
+        button(f"Call {holder['name']}", "room.call_npc", job=job_name),
     ]
+
+
+def scientist_widgets(room):
+    """The contact widgets every science lab shows for its Scientist."""
+    return npc_contact_widgets(
+        room.game,
+        "Scientist",
+        room.DOOR_KEY,
+        talk_label="Talk to Scientist",
+        talk_action="talk_to_scientist",
+        absent_flavor="The scientist is away from the lab.",
+    )
 
 
 class RoomBase:
     """A room whose @room_action methods the client can call."""
 
     ROOM_TITLE = ""
+    DOOR_KEY = None
+    # Station menu entries: {"label", "mode", "subdepartments"?}
+    STATION_ENTRIES = ()
 
     def __init__(self, game):
         self.game = game
         self.player_data = game.player_data
         self.station_crew = game.station_crew
 
+    @classmethod
+    def stations_for(cls, subdepartment):
+        """The station menu entries someone of subdepartment may work here: none without control of the door."""
+        if not can_control_door({"subdepartment": subdepartment}, cls.DOOR_KEY):
+            return []
+        return [entry for entry in cls.STATION_ENTRIES
+                if entry.get("subdepartments") is None or subdepartment in entry["subdepartments"]]
+
     def perform(self, name, args):
         method = getattr(self, name, None)
         if not callable(method) or not getattr(method, "room_action", False):
             return
         gate = None
-        if method.station_mode:
-            if not self.station_allowed(method.station_mode):
+        if method.station or method.npc:
+            npc = method.npc(self) if callable(method.npc) else method.npc
+            gate = {"room": self.DOOR_KEY, "station": method.station, "npc": npc}
+            if not self.gate_allowed(gate):
                 return
-            gate = {"room": self.game.location_key(), "station": method.station_mode}
         self.game.run_gated(gate, lambda: method(**args))
 
 
@@ -162,9 +196,6 @@ class SpecialRoomBase(RoomBase):
 
     ROOM_HEADING = ""
     ROOM_DESCRIPTION = ""
-    DOOR_KEY = None
-    # Station menu entries: {"label", "mode", "subdepartments"?}
-    STATION_ENTRIES = ()
     # The posts whose NPCs this room's contact sections can call back: {job: room key of the post}.
     CONTACT_POSTS = {}
 
@@ -172,18 +203,21 @@ class SpecialRoomBase(RoomBase):
         return can_control_door(self.player_data, self.DOOR_KEY)
 
     def available_stations(self):
-        return [
-            entry for entry in self.STATION_ENTRIES
-            if entry.get("subdepartments") is None
-            or self.player_data["subdepartment"] in entry["subdepartments"]
-        ]
+        """The stations here the player may work. A prisoner works none."""
+        return [] if is_jailed(self.player_data) else self.stations_for(self.player_data["subdepartment"])
 
     def station_allowed(self, mode):
-        return self.can_control() and any(e["mode"] == mode for e in self.available_stations())
+        return any(entry["mode"] == mode for entry in self.available_stations())
+
+    def gate_allowed(self, gate):
+        """Whether the player passes a room action's gate: its station is theirs to work, or its crew member is at
+        their post here."""
+        return ((gate["station"] is not None and self.station_allowed(gate["station"]))
+                or (gate["npc"] is not None and available_npc(self.game, gate["npc"], self.DOOR_KEY) is not None))
 
     def hazard(self):
         """The kind of hazard in this room, or None."""
-        return room_hazard(self.player_data, self.DOOR_KEY) if self.can_have_hazard() else None
+        return room_hazard(self.player_data, self.DOOR_KEY)
 
     def view(self):
         style = lighting_chrome(self.player_data)
@@ -194,13 +228,10 @@ class SpecialRoomBase(RoomBase):
             "heading": self.ROOM_HEADING,
             "description": self.ROOM_DESCRIPTION,
             "light": style["light"],
-            "hazard": (HAZARDS[hazard]["here"] if hazard else "") if self.can_have_hazard() else None,
+            "hazard": HAZARDS[hazard]["here"] if hazard else "",
             "style": style,
             "buttons": self.buttons(),
         }
-
-    def can_have_hazard(self):
-        return self.DOOR_KEY in HAZARD_ROOM_KEYS
 
     def buttons(self):
         hazard = self.hazard()
@@ -208,7 +239,7 @@ class SpecialRoomBase(RoomBase):
         return fix + self.menu_buttons()
 
     def menu_buttons(self):
-        mode = self.game.ui.get("room_mode", "menu")
+        mode = self.game.ui["room_mode"]
         if mode == "options":
             return self.options()
         if mode != "menu":
@@ -217,9 +248,17 @@ class SpecialRoomBase(RoomBase):
                 return widgets
         return self.station_menu()
 
+    def mode_buttons(self, mode):
+        """The menu of a station the player may work, which the room gives as station_buttons(mode), with the way
+        back. None for any other mode."""
+        if not self.station_allowed(mode):
+            return None
+        return self.station_buttons(mode) + [back_button()]
+
     def options(self):
-        """Room options, led by a button for each duty that is done here."""
-        return self.duty_widgets() + self.room_options()
+        """Room options, led by a button for each duty that is done here. Whoever can control the door also gets
+        the way back to the station menu."""
+        return self.duty_widgets() + self.room_options() + ([back_button()] if self.can_control() else [])
 
     def room_duties(self):
         """The deliver and help duties for this room whose giver is here to take them."""
@@ -227,9 +266,8 @@ class SpecialRoomBase(RoomBase):
                 if available_npc(self.game, duty["giver"], self.DOOR_KEY) is not None]
 
     def duty_widgets(self):
-        """A button for each duty done here."""
         return [
-            button(f"Deliver {get_item_definition(duty['item'])['name']}" if duty["kind"] == "deliver"
+            button(f"Deliver {item_name(duty['item'])}" if duty["kind"] == "deliver"
                    else f"Help the {duty['giver']} {duty['label']}", "room.complete_duty", duty_id=duty["id"])
             for duty in self.room_duties()
         ]
@@ -245,12 +283,6 @@ class SpecialRoomBase(RoomBase):
         widgets.append(button("Lock/Unlock Door", "room.toggle_door"))
         widgets.append(button("Room Options", "room.set_mode", mode="options"))
         return widgets
-
-    def back_to_station_menu(self):
-        """'Back to Station Menu' when the player can control the room door."""
-        if self.can_control():
-            return [button("Back to Station Menu", "room.set_mode", mode="menu")]
-        return []
 
     @room_action
     def set_mode(self, mode):
@@ -352,7 +384,7 @@ def issue_gear(game, item_ids, title, source, kit):
         return
     for item_id in missing:
         add_to_inventory(game.player_data, get_item_definition(item_id))
-    names = " and ".join(get_item_definition(item_id)["name"] for item_id in missing)
+    names = " and ".join(item_name(item_id) for item_id in missing)
     game.alert(title, f"You take the {names} from {source}. Equip them from Hands to use them.",
                note=f"Took the {names} from {source}.")
 
@@ -360,13 +392,20 @@ def issue_gear(game, item_ids, title, source, kit):
 def sell_item(game, item_id, price, seller):
     """Charge price and put item_id in the inventory. Returns False when the player can't afford it."""
     item = get_item_definition(item_id)
-    if game.player_data["credits"] < price:
-        game.alert("Insufficient Credits", f"You don't have enough credits to buy {item['name']}.")
+    if not charge(game, price, item["name"]):
         return False
-    game.player_data["credits"] -= price
     add_to_inventory(game.player_data, item)
     game.add_note(f"Bought {item['name']} from {seller} for {price} credits.")
     return True
+
+
+def sell_from_stock(game, item_id, price, seller, left, sold_out):
+    """Sell item_id as sell_item does, out of left ({item id: how many remain}; an item not in it never runs out).
+    At 0 nothing sells and the player is told sold_out."""
+    if left.get(item_id, 1) <= 0:
+        game.alert("Out of Stock", sold_out)
+    elif sell_item(game, item_id, price, seller) and item_id in left:
+        left[item_id] -= 1
 
 
 def register_stand(panel_type, title, intro, prices, seller, stock=None):
@@ -382,10 +421,9 @@ def register_stand(panel_type, title, intro, prices, seller, stock=None):
     def stand_panel(game, state):
         left = stock_left(game)
         return {
-            "title": title,
             "intro": intro,
             "credits": game.player_data["credits"],
-            "goods": [{"id": item_id, "name": get_item_definition(item_id)["name"], "price": price,
+            "goods": [{"id": item_id, "name": item_name(item_id), "price": price,
                        **({"stock": left[item_id]} if item_id in left else {})}
                       for item_id, price in prices.items()],
         }
@@ -393,20 +431,15 @@ def register_stand(panel_type, title, intro, prices, seller, stock=None):
     @panel_action(panel_type, "buy")
     def buy(game, state, args):
         item_id = args["item_id"]
-        if item_id not in prices:
-            return
-        left = stock_left(game)
-        if item_id in left and left[item_id] <= 0:
-            game.alert("Out of Stock", f"{get_item_definition(item_id)['name']} is sold out at {seller}.")
-            return
-        if sell_item(game, item_id, prices[item_id], seller) and item_id in left:
-            left[item_id] -= 1
+        if item_id in prices:
+            sell_from_stock(game, item_id, prices[item_id], seller, stock_left(game),
+                            f"{item_name(item_id)} is sold out at {seller}.")
 
 
 @register_panel("crew_manifest", "Crew Manifest")
 def crew_manifest_panel(game, state):
     player_data = game.player_data
-    all_crew = [player_data] + game.station_crew
+    all_crew = everyone(player_data)
     departments = []
     for dept_name, jobs_in_dept in group_jobs_by_department():
         members = []
@@ -416,9 +449,9 @@ def crew_manifest_panel(game, state):
             is_player = crew_member is player_data
             tags = (
                 (" (YOU)" if is_player else "")
-                + (" [WANTED]" if crew_member.get("warrant", False) else "")
+                + (" [WANTED]" if crew_member["warrant"] else "")
                 + (" [JAILED]" if is_jailed(crew_member) else "")
             )
-            members.append({"text": f"- {job}: {crew_member.get('name')}{tags}", "is_player": is_player})
+            members.append({"text": f"- {job}: {crew_member['name']}{tags}", "is_player": is_player})
         departments.append({"name": dept_name.upper(), "members": members})
     return {"departments": departments}

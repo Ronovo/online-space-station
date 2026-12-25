@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from flask import Blueprint, abort, redirect, render_template, url_for
 from markupsafe import Markup, escape
 
-from space_online.game.character_methods.character_creation import EXTRA_CREW_RANGE, JOBS
+from space_online.game.character_methods.character_creation import EXTRA_CREW_RANGE, HEAD_JOB, JOBS, TOP_JOB
 from space_online.game.helper_methods import (
     alcohol_helper,
     antagonists,
@@ -24,10 +24,12 @@ from space_online.game.helper_methods import (
     crew_work,
     engine,
     errands,
+    flight_events,
     gas_mix,
     game_clock,
     hazards,
     jail,
+    job_events,
     lighting_helper,
     needs,
     npc_movement,
@@ -41,21 +43,21 @@ from space_online.game.helper_methods import (
     stock_market,
     stores,
 )
-from space_online.game.helper_methods.door_control import can_control_door
 from space_online.game.helper_methods.health_bands import limb_label
+from space_online.game.helper_methods.mixing import recipe_entry
 from space_online.game.maps.donut import LOCKABLE_ROOM_KEYS, ROOMS
-from space_online.game.helper_methods.stock_market import CYCLE_INTERVAL_SECONDS, DEFAULT_COMPANY_NAMES
-from space_online.game.main import LOG_NEW_SECONDS, SPECIAL_ROOM_CLASSES
+from space_online.game.main import LOG_NEW_SECONDS, ROOM_CLASSES
 from space_online.game.objects import botany_items, chemicals, dishes, food, gases, mining_items, weapons
-from space_online.game.special_rooms import atmospherics, bridge, cargo, kitchen, mining, quarters, research
+from space_online.game.special_rooms import atmospherics, bridge, cargo, mining, quarters, research
 from space_online.game.special_rooms.service_window import MAX_WINDOW_PASS
 from space_online.game.objects.drinks import MAX_GLASS_POURS
-from space_online.game.objects.food import PRODUCE
-from space_online.game.objects.items import ALOE_BURN_RELIEF, DEFAULT_LOCKER_ITEM_IDS, get_item_definition
+from space_online.game.objects.items import ALL_ITEMS, DEFAULT_LOCKER_ITEM_IDS, item_name, named
+from space_online.game.special_rooms.chemistry import DISPENSER_STATION
 from space_online.game.special_rooms.engineering import (
-    FABRICATABLE_ITEM_IDS,
     FABRICATION_ORE,
+    FABRICATOR_CATEGORIES,
     POWER_MODES,
+    fabricator_items,
 )
 from space_online.game.special_rooms.med_bay import COST_MULTIPLIERS
 
@@ -89,29 +91,23 @@ def job_stations(job):
     """'Room: Station' for every station the job can work, in map order."""
     subdepartment = JOBS[job]["subdepartment"]
     stations = []
-    for room_class in SPECIAL_ROOM_CLASSES.values():
-        door_key = getattr(room_class, "DOOR_KEY", None)
-        if door_key is None or not can_control_door({"subdepartment": subdepartment}, door_key):
-            continue
-        for entry in room_class.STATION_ENTRIES:
-            allowed = entry.get("subdepartments")
-            if allowed is None or subdepartment in allowed:
-                stations.append(f"{room_class.ROOM_TITLE}: {entry['label'].removeprefix('Enter ')}")
+    for room_class in ROOM_CLASSES.values():
+        stations += [f"{room_class.ROOM_TITLE}: {entry['label'].removeprefix('Enter ')}"
+                     for entry in room_class.stations_for(subdepartment)]
     return stations
 
 
-def _item_name(item_id):
-    return get_item_definition(item_id)["name"]
+def _workers(room):
+    """The jobs whose access a room's stations take, as 'Bartenders, the Head of Personnel and the Captain'."""
+    jobs = [f"the {job}" if job in (HEAD_JOB, TOP_JOB) else f"{job}s"
+            for job in career.LADDER if JOBS[job]["subdepartment"] in room.access]
+    return f"{', '.join(jobs[:-1])} and {jobs[-1]}"
 
 
 def _stage_minutes():
-    """(plant name, minutes per growth stage) for every seed."""
-    plants = []
-    for seed_id in botany_items.BOTANY_SEED_IDS:
-        attributes = botany_items.BOTANY_ITEMS[seed_id]["attributes"]
-        seconds = botany_items.growth_duration_seconds(attributes["growth_class"])
-        plants.append((attributes["plant_name"], seconds // 60))
-    return plants
+    """(plant name, minutes per growth stage) for every plant."""
+    return [(plant["name"], botany_items.growth_duration_seconds(plant["growth_class"]) // 60)
+            for plant in botany_items.PLANTS.values()]
 
 
 def _accident_rows():
@@ -146,7 +142,8 @@ def _facts():
     """Numbers the pages quote, read from the game so the guide follows it when they change."""
     return {
         "rooms": [ROOMS[key].name for key in LOCKABLE_ROOM_KEYS],
-        "locker_items": [_item_name(item_id) for item_id in DEFAULT_LOCKER_ITEM_IDS],
+        "workers": {room.name: _workers(room) for room in ROOMS.values() if room.access},
+        "locker_items": [item_name(item_id) for item_id in DEFAULT_LOCKER_ITEM_IDS],
         "call_chance": npc_movement.NPC_CALL_SUCCESS_CHANCE,
         "npcs": npc_movement,
         "extra_crew": EXTRA_CREW_RANGE,
@@ -155,15 +152,15 @@ def _facts():
         "clock": game_clock,
         "log_new_seconds": LOG_NEW_SECONDS,
         "needs": needs,
-        "feeds": {"dish": kitchen.DISH_FEEDS, "basic": kitchen.BASIC_FEEDS},
+        "feeds": {"dish": dishes.DISH_FEEDS, "basic": dishes.BASIC_FEEDS},
         "rest_per_minute": quarters.REST_HEAL_PER_MINUTE,
         "shuttle_bed_per_minute": quarters.SHUTTLE_BED_HEAL_PER_MINUTE,
         "stores": stores,
         "hazards": hazards,
-        "hazard_rows": [(hazard["name"].capitalize(), _item_name(hazard["tool"]),
+        "hazard_rows": [(hazard["name"].capitalize(), item_name(hazard["tool"]),
                          hazard["damage"] or "a limb") for hazard in hazards.HAZARDS.values()],
-        "hack_tools": [_item_name(item_id) for item_id in jail.DOOR_HACK_TOOL_IDS],
-        "mutants": [(_item_name(plain), food.MUTANT_PRODUCE[mutant]["name"],
+        "hack_tools": [item_name(item_id) for item_id in jail.DOOR_HACK_TOOL_IDS],
+        "mutants": [(item_name(plain), food.MUTANT_PRODUCE[mutant]["name"],
                      food.MUTANT_PRODUCE[mutant]["description"]) for plain, mutant in food.MUTANT_OF.items()],
         "cargo": cargo,
         "cargo_orders": [(cargo.goods_name(item), price, cargo.REQUEST_PRICES[item])
@@ -175,18 +172,16 @@ def _facts():
         "atmos": atmos,
         "bombs": bombs,
         "atmospherics": atmospherics,
-        "fabrication_ore": {_item_name(item_id): ore for item_id, ore in FABRICATION_ORE.items()},
-        "company_count": len(DEFAULT_COMPANY_NAMES),
+        "fabrication_ore": {item_name(item_id): ore for item_id, ore in FABRICATION_ORE.items() if ore},
+        "company_count": len(stock_market.DEFAULT_COMPANY_NAMES),
         "stage_minutes": _stage_minutes(),
-        "food_produce": [item["name"] for item in PRODUCE.values()],
-        "export_produce": [_item_name(produce) for produce in
-                           (botany_items.BOTANY_ITEMS[seed_id]["attributes"]["produces"]
-                            for seed_id in botany_items.BOTANY_SEED_IDS)
+        "food_produce": [item["name"] for item in food.PRODUCE.values()],
+        "export_produce": [plant["name"] for produce, plant in botany_items.PLANTS.items()
                            if cargo.EXPORT_VALUES.get(produce) == cargo.PRODUCE_EXPORT_VALUE],
-        "fabricator": {category: [_item_name(item_id) for item_id in item_ids]
-                       for category, item_ids in FABRICATABLE_ITEM_IDS.items()},
+        "fabricator": {category: [item["name"] for item in fabricator_items(category)]
+                       for category in FABRICATOR_CATEGORIES},
         "power_modes": [label for label, _ in POWER_MODES],
-        "faultable": [power_constants.system_name(key) for key in power_constants.FAULTABLE_SYSTEMS],
+        "faultable": [power_constants.SYSTEM_NAMES[key] for key in power_constants.FAULTABLE_SYSTEMS],
         "power": power_constants,
         "mode_draws": [(label, power_constants.calculate_discharge(station_power.POWER_MODE_LEVELS[mode], 60))
                        for label, mode in POWER_MODES],
@@ -197,43 +192,48 @@ def _facts():
         "air": station_air,
         "alcohol": alcohol_helper,
         "cost_multipliers": COST_MULTIPLIERS,
-        "aloe_relief": ALOE_BURN_RELIEF,
+        "heals": {item_id: ALL_ITEMS[item_id]["attributes"]["heals"] for item_id in ("medkit", "aloe")},
         "jail": jail,
-        "market_minutes": CYCLE_INTERVAL_SECONDS // 60,
+        "market_minutes": stock_market.CYCLE_INTERVAL_SECONDS // 60,
         "market": stock_market,
         "max_pours": MAX_GLASS_POURS,
         "dishes": dishes,
+        "dish_recipes": [recipe_entry(dish) for dish in dishes.DISHES],
+        "kitchen_produce": [item_name(produce) for produce in food.KITCHEN_PRODUCE_IDS],
         "window_max": MAX_WINDOW_PASS,
         "chemicals": chemicals,
-        "processor": sorted({(_item_name(item_id), _item_name(result))
+        "dispenser_chemicals": [chemical["name"] for chemical in named(DISPENSER_STATION.shelf["All"][1])],
+        "compounds": [recipe_entry(compound) for compound in chemicals.COMPOUND_IDS],
+        "processor": sorted({(item_name(item_id), item_name(result))
                              for item_id, result in chemicals.PROCESSOR_RESULTS.items()}),
         "mining": mining_items,
         "mining_bay": mining,
-        "ore_values": [(_item_name(ore_id), value) for ore_id, value in mining_items.ORE_VALUES.items()],
+        "ore_values": [(item_name(ore_id), value) for ore_id, value in mining_items.ORE_VALUES.items()],
         "combat": combat,
         "weapons": [(item["name"], item["attributes"]["attack"]) for item in weapons.WEAPON_ITEMS.values()
                     if "attack" in item["attributes"]],
-        "armory": [_item_name(item_id) for item_id in weapons.ARMORY_ITEM_IDS],
+        "armory": [item_name(item_id) for item_id in weapons.ARMORY_ITEM_IDS],
         "career": career,
         "start_credits": JOBS[career.START_JOB]["credits"],
-        "ladder": [(job, career.job_salary(job))
-                   for job in (career.START_JOB, *career.REGULAR_JOBS, career.HEAD_JOB, career.TOP_JOB)],
+        "ladder": [(job, career.job_salary(job)) for job in career.LADDER],
         "rounds": rounds,
         "bridge": bridge,
         "threats": antagonists,
         "botany": botany_items,
         "events": random_events,
+        "job_events": job_events,
+        "flight_events": flight_events,
         "accidents": _accident_rows(),
         "pda": pda,
         "surface_ores": len(mining_items.SURFACE_ORES),
-        "item_name": _item_name,
+        "item_name": item_name,
     }
 
 
-def _render_page(name, title):
+def _render_page(title):
     is_job = title in JOBS
     return render_template(
-        f"wiki/pages/{name.lower()}.html",
+        f"wiki/pages/{page_slug(title).lower()}.html",
         title=title,
         sections=WIKI_SECTIONS,
         facts=_facts(),
@@ -325,7 +325,7 @@ def file_text(title):
     """A wiki page as the markdown text of its guide file. The pages only quote the game's code, so the text
     holds for as long as the app runs."""
     parser = _Markdown()
-    parser.feed(_render_page(page_slug(title), title))
+    parser.feed(_render_page(title))
     return parser.markdown()
 
 
@@ -421,4 +421,4 @@ def page(name):
         abort(404)
     if name != page_slug(title):
         return redirect(page_url(title))
-    return _render_page(name, title)
+    return _render_page(title)

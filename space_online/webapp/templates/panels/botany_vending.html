@@ -1,31 +1,23 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Botany Vending Machine") }}
 <p class="center">This machine dispenses seeds, liquids, and tools for the botany lab.</p>
-<p class="center">Your credits: {{ p.credits }}</p>
+{{ ui.credits(p.credits) }}
 <div class="toggle-row center">
   {% for kind, label in p.filters %}
-    {{ ui.btn(label, "panel.filter", {"kind": kind}, "btn-toggle" ~ (" active" if p.filter == kind else "")) }}
+    {{ ui.toggle(label, "panel.filter", {"kind": kind}, p.filter == kind, small=False) }}
   {% endfor %}
 </div>
 <div class="two-columns">
   <fieldset class="group">
     <legend>Available Items</legend>
-    <div class="card-list" data-scroll-key="vend-available">
-      {% for item in p.available %}
-      <div class="item-card botany">
-        <span class="item-name">{{ item.name }} - {{ item.price }} credits ({{ item.stock }} left)</span>
-        {{ ui.btn("Buy", "panel.buy", {"item_id": item.id}, "btn-small", disabled=item.stock <= 0) }}
-      </div>
-      {% endfor %}
-    </div>
+    {{ ui.goods(p.available, "Buy", "panel.buy", "vend-available") }}
   </fieldset>
   <fieldset class="group">
     <legend>Your Items</legend>
     <div class="card-list" data-scroll-key="vend-owned">
       {% for label in p.owned %}
-      <div class="item-card botany"><span class="item-name">{{ label }}</span></div>
+      <div class="item-card shop"><span class="item-name">{{ label }}</span></div>
       {% else %}
-      <p>You don't have any botany items.</p>
+      <p class="list-empty">You don't have any botany items.</p>
       {% endfor %}
     </div>
   </fieldset>

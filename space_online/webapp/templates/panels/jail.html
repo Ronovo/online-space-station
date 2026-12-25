@@ -1,14 +1,11 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Jail", "Return to security") }}
 <fieldset class="group">
   <legend>Prisoners</legend>
-  <div class="listbox" data-scroll-key="prisoners">
+  {% call ui.listbox("prisoners", "No prisoners in jail.") %}
     {% for row in p.rows %}
       {{ ui.row(row.label, "panel.select", {"name": row.name}, row.name == p.selected) }}
-    {% else %}
-      <div class="list-item">No prisoners in jail.</div>
     {% endfor %}
-  </div>
+  {% endcall %}
 </fieldset>
 <div class="button-row">
   {{ ui.btn("Pardon", "panel.pardon") }}

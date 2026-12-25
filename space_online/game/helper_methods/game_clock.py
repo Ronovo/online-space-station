@@ -1,9 +1,6 @@
 """Universal master game clock.
 
-Every timed system in the game (power, oxygen, alcohol, jail, the stock
-market, NPC wandering) reads its "now" from a single elapsed-seconds
-counter here instead of calling ``datetime.now()`` independently. The
-counter starts at 0 for a new game and only ever advances forward.
+The elapsed-seconds counter starts at 0 for a new game and only ever advances forward.
 
 Each tick adds the real time passed since ``last_real_time`` to
 ``elapsed_seconds``, up to MAX_TICK_SECONDS, so the shift stands still while
@@ -22,18 +19,22 @@ def now():
     return time.time()
 
 
+def log_line(at, title, text, kind="info"):
+    """A line of the station log, written at seconds into the round."""
+    return {"at": at, "title": title, "text": text, "kind": kind}
+
+
 def default_game_clock():
     return {
         "elapsed_seconds": 0.0,
         "last_real_time": now(),
+        "last_npc_move_real": 0.0,
     }
 
 
 def advance(player_data):
-    """Advance the master timer by the real time elapsed since the last call, up to MAX_TICK_SECONDS.
-
-    Returns (elapsed_seconds, delta_seconds).
-    """
+    """Advance the master timer by the real time elapsed since the last call, up to MAX_TICK_SECONDS, and return
+    the seconds it moved on."""
     clock = player_data["game_clock"]
 
     real_time = now()
@@ -41,12 +42,21 @@ def advance(player_data):
     clock["elapsed_seconds"] += delta_seconds
     clock["last_real_time"] = real_time
 
-    return clock["elapsed_seconds"], delta_seconds
+    return delta_seconds
 
 
 def pass_time(player_data, seconds):
     """Move the master timer on by the game seconds an action takes, on top of the real time played."""
     player_data["game_clock"]["elapsed_seconds"] += seconds
+
+
+def carry(timers, key, amount, per=1):
+    """Add amount to what timers[key] holds over from last time and return how many whole lots of per that makes,
+    leaving the rest there for next time, so short ticks still add up."""
+    total = timers.get(key, 0.0) + amount
+    whole = int(total // per)
+    timers[key] = total - whole * per
+    return whole
 
 
 def seconds_since_last_tick(player_data):

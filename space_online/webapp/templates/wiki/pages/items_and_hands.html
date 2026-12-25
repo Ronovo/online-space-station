@@ -46,9 +46,9 @@
 
 <h2>Useful items</h2>
 <ul>
-  <li><b>Medkit</b>: heals every injured limb by 10% and lowers each kind of damage by 10%. It's kept if you're
-    already at full health.</li>
-  <li><b>Aloe</b>: lowers burn damage by {{ facts.aloe_relief }}%. It's kept if you have no burns.</li>
+  <li><b>Medkit</b>: heals every injured limb by {{ facts.heals.medkit.limbs }}% and lowers each kind of damage by
+    {{ facts.heals.medkit.burn }}%. It's kept if you're already at full health.</li>
+  <li><b>Aloe</b>: lowers burn damage by {{ facts.heals.aloe.burn }}%. It's kept if you have no burns.</li>
   <li><b>Basic Tools</b>: a set holding a Wrench, Screwdriver and Wirecutters. Use it to pull a tool out or put one
     back. Carrying the set lets you repair faulted systems. See {{ w.link("Engineering") }}.</li>
   <li><b>Wrench</b>, <b>Wirecutters</b> and the <b>Fire Extinguisher</b> fix room hazards. See

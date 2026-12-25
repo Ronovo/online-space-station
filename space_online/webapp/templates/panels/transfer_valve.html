@@ -1,15 +1,13 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Tank Transfer Valve") }}
 <fieldset class="group">
   <legend>Gas Tanks You Carry</legend>
   <p class="center muted">Pick two to fit to the valve.</p>
-  <div class="listbox short" data-scroll-key="valve-tanks">
+  {% call ui.listbox("valve-tanks", "You carry no Gas Tank. The tank rack in Atmospherics hands out empty ones.",
+                     "short") %}
     {% for tank in p.tanks %}
       {{ ui.row(tank.label, "panel.pick_tank", {"index": tank.index}, tank.index in p.picked) }}
-    {% else %}
-      <div class="list-item">You carry no Gas Tank. The tank rack in Atmospherics hands out empty ones.</div>
     {% endfor %}
-  </div>
+  {% endcall %}
   <div class="button-row">
     {{ ui.btn("Assemble", "panel.assemble", cls="btn-primary", disabled=not p.can_assemble) }}
   </div>
@@ -23,7 +21,7 @@
       {{ ui.btn("Take Apart", "panel.take_apart", {"index": bomb.index}, "btn-small", disabled=bomb.armed) }}
     </div>
   {% else %}
-    <p>None.</p>
+    <p class="list-empty">None.</p>
   {% endfor %}
 </fieldset>
 {{ ui.feedback(p.feedback) }}

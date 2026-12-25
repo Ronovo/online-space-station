@@ -1,15 +1,32 @@
 import re
-import time
 
 import pytest
 from markupsafe import escape
 
-from helpers import feedback, give_duty, html, messages, new_game, pda_messages, pure, tank_item
+from helpers import (
+    choose,
+    clicks,
+    drain,
+    feedback,
+    give_duty,
+    html,
+    messages,
+    new_game,
+    panel,
+    pda_messages,
+    pure,
+    reopen,
+    select_item,
+    tank_item,
+    threat,
+    tick_after,
+)
 from space_online.game.character_methods.character_creation import JOBS, STARTING_FILES, new_shift
 from space_online.game.helper_methods import random_events
 from space_online.game.helper_methods.career import finish_round, new_career, start_career_shift
 from space_online.game.helper_methods.errands import finish_duty, tick_duty_expiry
 from space_online.game.helper_methods.hazards import set_hazard
+from space_online.game.helper_methods.item_actions import NO_SCANNER
 from space_online.game.helper_methods.jail import set_warrant
 from space_online.game.helper_methods.npc_movement import post_holder
 from space_online.game.helper_methods.pda import (
@@ -28,26 +45,23 @@ from space_online.game.helper_methods.pda import (
 from space_online.game.helper_methods.power_constants import BATTERY_CRITICAL, fault_system
 from space_online.game.maps.donut import BOTANY_KEY, CHEMISTRY_KEY, ENGINEERING_KEY, RESEARCH_KEY, location_from_key
 from space_online.game.objects.botany_items import empty_planter
-from space_online.game.objects.drinks import DRINKS_MENU, MIXED_DRINKS, drink_item
-from space_online.game.objects.items import NO_SCANNER, add_to_inventory, get_item_definition
-from space_online.webapp.wiki import PAGES, file_text, page_slug, render_markdown
+from space_online.game.objects.items import add_to_inventory, get_item_definition
+from space_online.webapp.wiki import PAGES, page_slug
 
 
 def playing(job, pda="left", post=CHEMISTRY_KEY):
     """A game in job. A Scientist is posted to post."""
-    return new_game(JOBS[job]["department"], job, pda=pda, post=post if job == "Scientist" else None)
+    return new_game(JOBS[job]["department"], job, pda=pda, post_key=post if job == "Scientist" else None)
 
 
 def shown_panel(game):
-    view = game.view()["panel"]
+    view = panel(game)
     return (view["type"], view["ctx"]) if view else None
 
 
 def posted(game, job):
     return post_holder(game.station_crew, job)
 
-
-# --- The item and its menu ---------------------------------------------------------
 
 def test_everyone_starts_a_shift_carrying_a_pda_and_it_opens_only_from_a_hand():
     game = playing("Staff Assistant", pda="carried")
@@ -117,13 +131,11 @@ def test_the_pda_keeps_only_its_newest_messages():
     assert [text for _, text in pda_messages(game)] == [str(number) for number in range(2, MAX_MESSAGES + 2)]
 
 
-# --- Messages from the job ------------------------------------------------------------
-
 def test_duties_and_job_events_stay_off_the_pda():
     game = playing("Botanist", pda=False)
-    random_events._run_event(game, {"type": "job", "title": "Crop Request", "desc": "The Bartender needs a tomato.",
-                                    "effect": lambda: None})
-    random_events._run_event(game, {"type": "good", "title": "Lucky Find", "desc": "A coin.", "effect": lambda: None})
+    random_events.run_event(game, {"type": "job", "title": "Crop Request", "desc": "The Bartender needs a tomato.",
+                                   "effect": lambda: None})
+    random_events.run_event(game, {"type": "good", "title": "Lucky Find", "desc": "A coin.", "effect": lambda: None})
     give_duty(game, kind="help", room=BOTANY_KEY, summary="Help out")
     give_duty(game, kind="help", room=BOTANY_KEY, summary="Sweep up")
     finish_duty(game, game.player_data["duties"][0], "note", "You help out.")
@@ -137,7 +149,7 @@ def test_an_event_that_hurts_you_or_drops_something_at_your_feet_reaches_the_pda
 
     def hurt():
         game.player_data["limbs"]["head"] -= 5
-        random_events._report_effect(game, "Injury", "Your Head took 5% damage.")
+        random_events.report_effect(game, "Injury", "Your Head took 5% damage.")
 
     def burn():
         game.player_data["damage"]["burn"] += 3
@@ -149,19 +161,19 @@ def test_an_event_that_hurts_you_or_drops_something_at_your_feet_reaches_the_pda
         game.player_data["limbs"]["head"] += 5
 
     for title, effect in (("Debris", hurt), ("Steam", burn), ("Crate", drop), ("Medical Bot", heal)):
-        random_events._run_event(game, {"type": "bad", "title": title, "desc": f"{title}.", "effect": effect})
+        random_events.run_event(game, {"type": "bad", "title": title, "desc": f"{title}.", "effect": effect})
     assert pda_messages(game) == [("Debris", "Debris.\n\nYour Head took 5% damage."), ("Steam", "Steam."),
                                   ("Crate", "Crate.")]
 
 
 def wizard_shows_itself(game):
-    game.player_data["threats"].append({"name": "the Wizard", "revealed": True, "acts": 1, "fate": None})
+    game.player_data["threats"].append(threat(acts=1, revealed=True))
 
 
 NEEDS = [
     ("Miner", lambda game: game.player_data["stores"].update(ore=2),
      [("Engineering", "The fabricator is almost out of ore. Send some up from the Mining Bay.")]),
-    ("Botanist", lambda game: game.player_data["stores"]["produce"].update(Tomato=0),
+    ("Botanist", lambda game: game.player_data["stores"]["produce"].update(tomato=0),
      [("Kitchen", "The kitchen is out of tomato. Send some from the Botany Lab.")]),
     ("Scientist", lambda game: game.player_data["stores"].update(remedies=1),
      [("MedBay", "MedBay is almost out of remedies. Send some from Chemistry.")]),
@@ -182,10 +194,10 @@ NEEDS = [
     ("Head of Personnel", lambda game: game.player_data.update(access_request={
         "requested_job": "Miner", "requester_name": "Morgan Yu", "decide_at": None}),
      [("Access Request", "Morgan Yu has asked to become Miner. Review it at Access Control on the Bridge.")]),
-    ("Bartender", lambda game: game.player_data["service_window"]["requests"]["kitchen"].update(Lime=2),
-     [("Service Window", "The Chef asks for 2 Lime at the service window.")]),
-    ("Chef", lambda game: game.player_data["service_window"]["requests"]["bar"].update(Egg=1),
-     [("Service Window", "The Bartender asks for 1 Egg at the service window.")]),
+    ("Bartender", lambda game: game.player_data["service_window"]["requests"]["kitchen"].update(drink_beer=2),
+     [("Service Window", "The Chef asks for 2 Beer at the service window.")]),
+    ("Chef", lambda game: game.player_data["service_window"]["requests"]["bar"].update(celery=1),
+     [("Service Window", "The Bartender asks for 1 Celery at the service window.")]),
 ]
 
 
@@ -220,40 +232,37 @@ def test_a_need_that_comes_back_is_sent_again_and_other_jobs_hear_nothing():
 def test_the_master_clock_checks_what_the_job_needs():
     game = playing("Scientist", pda=False)
     game.player_data["stores"]["remedies"] = 0
-    game.player_data["game_clock"]["last_real_time"] = time.time() - 2
-    game.tick()
+    tick_after(game, 2)
     assert ("MedBay", "MedBay is almost out of remedies. Send some from Chemistry.") in pda_messages(game)
 
 
-# --- Scanning ---------------------------------------------------------------------------
-
 def scan(game, item):
-    """Scan an item from the inventory panel and return the log line it wrote."""
     game.player_data["inventory"] = []
     add_to_inventory(game.player_data, item if isinstance(item, dict) else get_item_definition(item))
-    game.ui["panels"] = []
-    game._messages = []
-    game.open_panel("inventory")
-    game.perform("panel.select", {"index": 0})
+    drain(game)
+    select_item(game, 0)
     game.perform("panel.scan", {})
     return messages(game)
 
 
-SCREWDRIVER = drink_item("Screwdriver", MIXED_DRINKS["Screwdriver"])
-VODKA = drink_item("Vodka", DRINKS_MENU["Vodka"])
 HYDROGEN_TANK = tank_item(pure("Hydrogen", 12))
 SCANS = [
     ("Chef", "tomato", "Edible. Feeds 20% of your hunger."),
     ("Chef", "blood_tomato", "Edible. Feeds 40% of your hunger. Mends: Poison 15."),
     ("Chef", "wrench", "Not edible."),
     ("Chef", HYDROGEN_TANK, "Not edible."),
-    ("Bartender", SCREWDRIVER, "Mixed from Vodka, Orange Juice."),
-    ("Bartender", VODKA, "Plain Vodka. Nothing is mixed into it."),
+    ("Bartender", "drink_screwdriver", "Mixed from Vodka, Orange Juice."),
+    ("Bartender", "drink_vodka", "Plain Vodka. Nothing is mixed into it."),
+    ("Bartender", "drink_coffee", "Plain Coffee. Nothing is mixed into it."),
+    ("Bartender", "drink_tomato_juice", "Plain Tomato Juice. Nothing is mixed into it."),
     ("Bartender", "tomato", "Not a drink."),
-    ("Scientist", "aloe", "The processor makes Aloe Extract of it."),
+    ("Scientist", "aloe", "The processor makes Aloe Extract of it. Treats: Burn 10."),
+    ("Scientist", "carrot", "The processor makes Carrot Juice of it."),
+    ("Scientist", "drink_carrot_juice", "Goes into the beaker as Fruit Acid."),
     ("Scientist", "aloe_extract", "Goes into the beaker as Aloe Extract."),
     ("Scientist", "burn_salve", "A compound of Aloe Extract, Sodium, Water. Treats: Burn 30."),
-    ("Scientist", SCREWDRIVER, "Goes into the beaker as Ethanol. Alcohol: 2%."),
+    ("Scientist", "drink_screwdriver", "Goes into the beaker as Ethanol. Alcohol: 2%."),
+    ("Scientist", "drink_water", "Goes into the beaker as Water."),
     ("Scientist", "wrench", "No chemical properties on record."),
     ("Scientist", HYDROGEN_TANK, "417.6 kPa, 293 K: Hydrogen 100.0%"),
     ("Quartermaster", "medkit", "Orders for 40 credits. Sells over the counter for 80 credits."),
@@ -321,8 +330,6 @@ def test_nobody_elses_pda_reads_a_planter():
     assert messages(game) == [("PDA Scan: Planter 1", NO_SCANNER)]
 
 
-# --- Job apps ---------------------------------------------------------------------------
-
 @pytest.mark.parametrize("job, label, opens", [
     ("Engineer", "Power Readout", "power_readout"), ("Doctor", "Crew Vitals", "crew_vitals"),
     ("Security Guard", "Scan Crew", "scan_crew"), ("Head of Personnel", "Access Control", "hop_console"),
@@ -389,10 +396,8 @@ def test_a_scan_reads_the_record_and_how_often_they_were_away_for_an_incident():
 
 
 def broadcast(game, **args):
-    game.ui["panels"] = []
-    game._messages = []
-    game.open_panel("broadcast")
-    game.perform("panel.send", args)
+    drain(game)
+    reopen(game, "broadcast").perform("panel.send", args)
     return feedback(game), messages(game)
 
 
@@ -400,7 +405,7 @@ def test_the_captain_broadcasts_a_preset_or_their_own_words_through_the_communic
     game = playing("Captain")
     game.open_panel("broadcast")
     assert shown_panel(game) == ("broadcast", {"presets": BROADCAST_PRESETS, "max": MAX_BROADCAST_CHARS,
-                                               "feedback": None})
+                                               "text": "", "feedback": None})
     assert broadcast(game, text=BROADCAST_PRESETS[0]) == (
         "Broadcast sent.", [("Captain's Broadcast", "All hands, return to your posts.")])
     assert broadcast(game, text="  Party  in\nthe Bar  ") == (
@@ -414,12 +419,11 @@ def test_the_captain_broadcasts_a_preset_or_their_own_words_through_the_communic
     assert broadcast(game, text="Hello") == ("The Communication Array is down. Nothing goes out.", [])
 
 
-# --- Stocks -----------------------------------------------------------------------------
-
 def test_the_pda_shows_the_market_but_does_not_trade():
     game = playing("Staff Assistant")
-    game.market_engine.companies[0].current_value = 100.0
-    company = game.market_engine.companies[0].name
+    first = game.player_data["stock_market"]["companies"][0]
+    first["current_value"] = 100.0
+    company = first["name"]
     game.perform("game.pda", {})
     game.perform("panel.stocks", {})
     game.perform("panel.select", {"name": company})
@@ -429,14 +433,10 @@ def test_the_pda_shows_the_market_but_does_not_trade():
     game.perform("panel.buy", {"shares": "1"})
     assert (game.player_data["credits"], game.player_data["stock_holdings"], messages(game)) == (credits, {}, [])
 
-    game.ui["panels"] = []
-    game.open_panel("stock_market")
-    game.perform("panel.select", {"name": company})
+    reopen(game, "stock_market").perform("panel.select", {"name": company})
     game.perform("panel.buy", {"shares": "1"})
     assert (shown_panel(game)[1]["read_only"], game.player_data["stock_holdings"]) == (False, {company: 1})
 
-
-# --- Files ------------------------------------------------------------------------------
 
 def test_the_guide_folder_follows_the_job_and_every_file_in_it_is_a_wiki_page():
     assert guide_titles("Botanist") == ("Botanist", "Botany", "Station Stores", "PDA", "Getting Started",
@@ -452,9 +452,7 @@ def test_the_guide_folder_follows_the_job_and_every_file_in_it_is_a_wiki_page():
 
 
 def computer(game):
-    game.ui["panels"] = []
-    game.open_panel("computer")
-    game.perform("panel.files", {})
+    reopen(game, "computer").perform("panel.files", {})
     return game
 
 
@@ -482,11 +480,14 @@ def test_writing_reading_editing_and_deleting_a_file_at_the_computer():
     chef_guides = [f"{title}.md" for title in guide_titles("Chef")]
     assert shown_panel(game) == ("file", {"name": "shopping list.txt", "guide": None, "text": "eggs\nflour",
                                     "title": "shopping list.txt", "read_only": False, "editable": True,
-                                    "links": chef_guides, "back": False})
+                                    "is_markdown": False, "scroll_key": "file-text:home/shopping list.txt",
+                                    "links": chef_guides,
+                                    "header_buttons": [{"label": "Edit", "action": "panel.edit"}]})
     game.perform("panel.edit", {})
     game.perform("panel.save", {"text": "eggs"})
     assert (shown_panel(game)[0], shown_panel(game)[1]["text"]) == ("file", "eggs")
     game.perform("panel.remove", {})
+    choose(game, "Delete It")
     assert (shown_panel(game)[0], game.player_data["files"]) == ("files", STARTING_FILES)
 
 
@@ -523,7 +524,9 @@ def test_a_guide_file_can_only_be_read_even_at_the_computer():
     game.perform("panel.open", {"path": "guide/Kitchen.md"})
     assert shown_panel(game) == ("file", {"name": "Kitchen.md", "guide": "Kitchen", "text": None, "title": "Kitchen.md",
                                     "read_only": False, "editable": False,
-                                    "links": [f"{title}.md" for title in guide_titles("Chef")], "back": False})
+                                    "is_markdown": True, "scroll_key": "file-text:guide/Kitchen.md",
+                                    "links": [f"{title}.md" for title in guide_titles("Chef")],
+                                    "header_buttons": []})
     for action, args in (("panel.edit", {}), ("panel.remove", {})):
         game.perform(action, args)
         assert shown_panel(game)[0] == "file", action
@@ -576,11 +579,32 @@ def test_deleting_your_own_file_from_the_files_list_at_the_computer():
     game = computer(playing("Chef", pda=False))
     game.player_data["files"] = {"home/a.txt": "A", "home/b.txt": "B"}
     game.perform("panel.delete", {"path": "home/a.txt"})
+    choose(game, "Delete It")
     assert (shown_panel(game)[0], game.player_data["files"]) == ("files", {"home/b.txt": "B"})
     assert shown_panel(game)[1]["home"] == [{"path": "home/b.txt", "name": "b.txt"}]
     for path in ("guide/Kitchen.md", "home/missing.txt", ""):
         game.perform("panel.delete", {"path": path})
-    assert game.player_data["files"] == {"home/b.txt": "B"}
+    assert (game.view()["choice"], game.player_data["files"]) == (None, {"home/b.txt": "B"})
+
+
+def test_a_file_is_only_deleted_once_the_player_says_so_from_the_list_or_from_the_open_file():
+    game = computer(playing("Chef", pda=False))
+    both = {"home/a.txt": "A", "home/b.txt": "B"}
+    game.player_data["files"] = dict(both)
+    game.perform("panel.delete", {"path": "home/a.txt"})
+    assert game.player_data["files"] == both
+    choice = game.view()["choice"]
+    assert (choice["title"], choice["message"], choice["buttons"]) == (
+        "Delete File", "Delete a.txt? It cannot be brought back.", ["Delete It", "Keep It"])
+    choose(game, "Keep It")
+    assert (game.view()["choice"], game.player_data["files"]) == (None, both)
+
+    game.perform("panel.open", {"path": "home/b.txt"})
+    game.perform("panel.remove", {})
+    assert (shown_panel(game)[0], game.player_data["files"]) == ("file", both)
+    assert game.view()["choice"]["message"] == "Delete b.txt? It cannot be brought back."
+    choose(game, "Delete It")
+    assert (shown_panel(game)[0], game.player_data["files"]) == ("files", {"home/a.txt": "A"})
 
 
 def test_a_careers_files_come_into_every_shift_and_go_back_when_the_round_ends():
@@ -597,8 +621,6 @@ def test_a_careers_files_come_into_every_shift_and_go_back_when_the_round_ends()
     assert save["career"]["files"] == {"home/log.txt": "Shift two", "home/new.txt": "New"}
     assert new_shift("Ada", "Staff Assistant")["files"] == new_career("Bo")["files"] == STARTING_FILES
 
-
-# --- Screens ----------------------------------------------------------------------------
 
 def test_the_pda_button_is_on_every_screen_while_the_pda_is_in_a_hand(app):
     button = 'data-action="game.pda" data-args=\'{}\'>PDA (1)</button>'
@@ -657,7 +679,8 @@ def test_the_pda_menu_and_inbox_screens(app):
         assert text in page, text
     game.perform("panel.messages", {})
     page = html(app, game)
-    assert '<p class="note pda-new"><span class="note-time">T+0m, Bridge (new)</span><br>Report in.</p>' in page
+    assert re.search(
+        r'<p class="pda-new">\s*<span class="note-time">T\+0m, Bridge \(new\)</span>\s*<br>Report in\.\s*</p>', page)
 
     game = playing("Staff Assistant")
     game.perform("game.pda", {})
@@ -689,7 +712,7 @@ def test_the_job_app_screens(app):
     game.player_data["mining"]["identified"] = ["gold_ore"]
     game.open_panel("ore_log")
     page = html(app, game)
-    assert "1 of 5 identified this shift." in page and page.count('<p class="note muted">???</p>') == 4
+    assert "1 of 5 identified this shift." in page and page.count('<p class="muted">???</p>') == 4
     assert "<b>Gold Ore</b><br>Exports for 60 credits. Found on Kessar IV, Pyros, Verdis." in page
 
     game = playing("Doctor")
@@ -700,11 +723,12 @@ def test_the_job_app_screens(app):
 
 def test_the_stock_market_screen_on_the_pda_has_no_trade_form(app):
     game = playing("Staff Assistant")
-    game.open_panel("stock_market", read_only=True, selected=game.market_engine.companies[0].name)
+    company = game.player_data["stock_market"]["companies"][0]["name"]
+    game.open_panel("stock_market", read_only=True, selected=company)
     page = html(app, game)
     assert "Trade at the computer in your quarters." in page and ">Back to PDA</button>" in page
     assert "data-share-input" not in page
-    game.ui["panels"] = [{"type": "stock_market", "selected": game.market_engine.companies[0].name}]
+    game.ui["panels"] = [{"type": "stock_market", "selected": company}]
     page = html(app, game)
     assert "data-share-input" in page and ">Back to Computer</button>" in page
 
@@ -751,64 +775,14 @@ def test_the_file_screens_at_the_computer_and_on_the_pda(app):
     assert ">Edit</button>" not in page and ">Delete</button>" not in page
     game.player_data["files"] = {}
     game.ui["panels"] = [{"type": "files", "read_only": True}]
-    assert "You haven't written any files yet." in html(app, game)
+    assert '<div class="list-empty">You haven&#39;t written any files yet.</div>' in html(app, game)
 
 
 def test_the_computer_opens_the_files(app):
     game = playing("Chef", pda=False)
     game.open_panel("computer")
-    assert ">Files</button>" in html(app, game)
-
-
-# --- Guide files from the wiki ----------------------------------------------------------
-
-def test_a_wiki_page_becomes_markdown_text(app):
-    with app.test_request_context():
-        stores = file_text("Station Stores")
-        botanist = file_text("Botanist")
-    assert stores.startswith("# Station Stores\n\nThe departments run on what the others make.")
-    assert "| Store | Filled by | Used by | Starts with | Holds |\n| --- | --- | --- | --- | --- |\n| Ore |" in stores
-    assert "\n\n## When the crew hold the jobs\n\n" in stores
-    assert "- The Miner sends up 2 ore every 60 seconds.\n- The Botanist sends" in stores
-    assert "- **Miner**: sell ore at the [Cargo](Cargo.md) Bay's export counter.\n" in stores
-    assert "Player Guide" not in stores and "<" not in stores and stores.endswith(".\n")
-
-    assert botanist.startswith("# Botanist\n\n**Department**\n\nCivilian\n\n")
-    assert "**Stations**\n\n- Botany Lab: Botany Station\n\n" in botanist
-    assert "**Crop Request**: the Bartender asks for a piece of produce you carry or have growing" in botanist
-
-
-def test_markdown_renders_as_headings_paragraphs_lists_emphasis_and_tables():
-    text = ("# Title\n\nOne line\nand the next.\n\n## Part\n### Bit\n#### Not a heading\n\n"
-            "- **Bold** item\n- *Italic* item\n\n| A | B |\n| --- | --- |\n| 1 | **2** |\n\n| No | Header |\n")
-    assert render_markdown(text) == "\n".join((
-        "<h1>Title</h1>",
-        "<p>One line and the next.</p>",
-        "<h2>Part</h2>",
-        "<h3>Bit</h3>",
-        "<p>#### Not a heading</p>",
-        "<ul><li><b>Bold</b> item</li><li><i>Italic</i> item</li></ul>",
-        '<table class="wiki-table"><thead><tr><th>A</th><th>B</th></tr></thead>'
-        "<tbody><tr><td>1</td><td><b>2</b></td></tr></tbody></table>",
-        '<table class="wiki-table"><tbody><tr><td>No</td><td>Header</td></tr></tbody></table>',
-    ))
-
-
-def test_markdown_shows_any_html_in_a_file_as_text():
-    assert render_markdown("<script>alert(1)</script> & **<b>**") == (
-        "<p>&lt;script&gt;alert(1)&lt;/script&gt; &amp; <b>&lt;b&gt;</b></p>")
-
-
-def test_a_guide_file_keeps_the_wiki_pages_links_to_other_pages(app):
-    with app.test_request_context():
-        assert "See [Health](Health.md)." in file_text("Items and Hands")
-        assert "guide index" in file_text("Getting Started") and "[guide index]" not in file_text("Getting Started")
-
-
-def test_a_link_opens_only_a_file_in_the_guide_folder():
-    assert render_markdown("See [Health](Health.md), [Cargo](Cargo.md) and [<b>](x.md).", ["Health.md"]) == (
-        '<p>See <button type="button" class="link-button" data-action="panel.follow" '
-        "data-args='{&#34;name&#34;: &#34;Health.md&#34;}'>Health</button>, Cargo and &lt;b&gt;.</p>")
+    game.perform(*clicks(html(app, game), "Files")[0])
+    assert shown_panel(game)[0] == "files"
 
 
 def reading_items_and_hands_on_the_pda():
@@ -842,14 +816,52 @@ def test_close_leaves_every_linked_file_for_the_files_list():
     game = reading_items_and_hands_on_the_pda()
     game.perform("panel.follow", {"name": "Health.md"})
     game.perform("panel.follow", {"name": "Hazards.md"})
-    assert [panel["type"] for panel in game.ui["panels"]][-4:] == ["files", "file", "file", "file"]
+    assert [opened["type"] for opened in game.ui["panels"]][-4:] == ["files", "file", "file", "file"]
     game.perform("panel.close_reading", {})
     assert game.top_panel()["type"] == "files"
 
 
-def test_a_guide_page_and_the_sample_home_file_render_with_no_markdown_left(app):
-    with app.test_request_context():
-        pages = (file_text("Station Stores"), file_text("Botanist"), STARTING_FILES["home/home.md"])
-    for page in pages:
-        html_text = re.sub(r"<[^>]+>", "", render_markdown(page))
-        assert "**" not in html_text and "| " not in html_text and "\n#" not in "\n" + html_text, page[:20]
+def test_a_save_that_is_refused_keeps_what_was_typed_in_the_editor(app):
+    def editor(game):
+        return re.search(r"<textarea([^>]*)>(.*)</textarea>", html(app, game), re.DOTALL).groups()
+
+    game = computer(playing("Chef", pda=False))
+    game.perform("panel.new", {"name": "long.txt"})
+    attributes, text = editor(game)
+    assert f'maxlength="{MAX_FILE_CHARS}"' in attributes and text == ""
+    typed = "draft " + "x" * MAX_FILE_CHARS
+    game.perform("panel.save", {"text": typed})
+    assert game.player_data["files"]["home/long.txt"] == ""
+    assert editor(game)[1] == typed[:MAX_FILE_CHARS]
+    game.perform("panel.save", {"text": "short"})
+    game.perform("panel.open", {"path": "home/long.txt"})
+    game.perform("panel.edit", {})
+    assert editor(game)[1] == "short"
+
+
+def test_a_broadcast_that_does_not_go_out_stays_in_its_field(app):
+    def field(game):
+        return re.search(r'<input id="broadcast-text"[^>]*>', html(app, game)).group()
+
+    game = playing("Captain")
+    game.open_panel("broadcast")
+    assert 'value=""' in field(game)
+    game.player_data["station_power"]["system_levels"]["communication_array"] = 0
+    game.perform("panel.send", {"text": "Party  in the Bar"})
+    assert 'value="Party in the Bar"' in field(game)
+    game.player_data["station_power"]["system_levels"]["communication_array"] = 5
+    game.perform("panel.send", {"text": "Party in the Bar"})
+    assert (feedback(game), 'value=""' in field(game)) == ("Broadcast sent.", True)
+
+
+def test_a_file_name_that_is_refused_stays_in_its_field(app):
+    def field(game):
+        return re.search(r'<input id="file-name"[^>]*>', html(app, game)).group()
+
+    game = computer(playing("Chef", pda=False))
+    assert 'value=""' in field(game)
+    game.perform("panel.new", {"name": " my/notes "})
+    assert 'value="my/notes"' in field(game)
+    game.perform("panel.new", {"name": "notes"})
+    game.perform("game.close_panel", {})
+    assert (shown_panel(game)[0], 'value=""' in field(game)) == ("files", True)

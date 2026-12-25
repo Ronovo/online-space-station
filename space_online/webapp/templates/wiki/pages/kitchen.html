@@ -11,11 +11,11 @@
 </ul>
 
 <h2>The Chef Station</h2>
-<p>Chefs, the Head of Personnel and the Captain can work it.</p>
+<p>{{ w.who_works("Kitchen") }}</p>
 <ul>
   <li><b>Cook Dishes</b>: put up to {{ facts.dishes.MAX_PAN_INGREDIENTS }} ingredients from the pantry in the pan and
     cook. If they match a recipe, the dish goes into the kitchen's stock and onto the menu. If not, you're told what
-    went wrong. {{ facts.stores.KITCHEN_PRODUCE.values()|join(", ") }} are not in the pantry: they come from Botany
+    went wrong. {{ facts.kitchen_produce|join(", ") }} are not in the pantry: they come from Botany
     through the station stores and show under <b>Botany</b>, with how many are left. When they run out you can buy
     more at the Botanist's Produce Stand in the {{ w.link("Botany") }} Lab, then stock the kitchen with them. See
     {{ w.link("Station Stores") }}.</li>
@@ -52,8 +52,8 @@
 <table class="wiki-table">
   <thead><tr><th>Dish</th><th>Ingredients</th><th>Price</th></tr></thead>
   <tbody>
-    {% for name, dish in facts.dishes.DISHES.items() %}
-    <tr><td>{{ name }}</td><td>{{ dish.ingredients|join(", ") }}</td><td>{{ dish.price }}</td></tr>
+    {% for dish in facts.dish_recipes %}
+    <tr><td>{{ dish.name }}</td><td>{{ dish.ingredients }}</td><td>{{ dish.price }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

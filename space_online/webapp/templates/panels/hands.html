@@ -1,11 +1,8 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Hands") }}
 {{ ui.hand_rows(p.hands, can_equip=True) }}
 <h3>Equippable Items</h3>
-<div class="listbox" data-scroll-key="hands">
+{% call ui.listbox("hands", "You have no equippable items.") %}
   {% for item in p.item_rows %}
     {{ ui.row(item.label, "panel.select", {"index": item.index}, item.index == p.selected) }}
-  {% else %}
-    <div class="list-empty">You have no equippable items.</div>
   {% endfor %}
-</div>
+{% endcall %}

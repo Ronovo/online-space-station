@@ -1,18 +1,75 @@
 import json
+import re
 
 import pytest
 
-from helpers import CSRF, QUESTION, act, post, register, set_csrf, start_round
+from helpers import CSRF, QUESTION, act, load, post, register, set_csrf, start_round
 from space_online import webapp
-from space_online.game.character_methods.character_creation import JOBS, group_jobs_by_department
+from space_online.game.character_methods.character_creation import (
+    JOBS,
+    MAX_NAME_LENGTH,
+    group_jobs_by_department,
+)
 from space_online.game.helper_methods.rounds import MODE_DESCRIPTIONS
 from space_online.webapp import db
 
 
-def test_home_requires_login(client):
-    response = client.get("/")
+@pytest.mark.parametrize("method, path", [
+    ("GET", "/"), ("POST", "/career/new"), ("POST", "/career/unlock"), ("POST", "/round/start"),
+    ("POST", "/round/abandon"), ("GET", "/round/summary"), ("POST", "/character/delete"), ("GET", "/play"),
+    ("POST", "/api/act"),
+])
+def test_every_page_of_the_game_needs_a_login(client, method, path):
+    set_csrf(client)
+    response = client.open(path, method=method, headers={"X-CSRF-Token": CSRF})
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/login")
+
+
+def posting_forms(client, path):
+    set_csrf(client)
+    return re.findall(r'<form method="post".*?</form>', client.get(path).data.decode(), re.S)
+
+
+@pytest.mark.parametrize("path, forms", [("/login", 1), ("/register", 1), ("/reset-password", 1)])
+def test_every_form_on_an_account_page_carries_the_csrf_token(client, path, forms):
+    found = posting_forms(client, path)
+    assert len(found) == forms
+    assert all(f'<input type="hidden" name="csrf_token" value="{CSRF}">' in form for form in found)
+
+
+def test_every_form_in_the_lobby_carries_the_csrf_token(client):
+    register(client)
+    for forms in (3, 4):
+        lobby = posting_forms(client, "/")
+        assert len(lobby) == forms
+        assert all(f'<input type="hidden" name="csrf_token" value="{CSRF}">' in form for form in lobby)
+        post(client, "/career/new", name="Ada")
+
+
+def test_the_account_forms_hold_a_field_to_what_the_server_takes(client):
+    page = client.get("/register").data.decode()
+    assert 'name="username" value="" autocomplete="username"' in page
+    assert re.search(r'name="username"[^>]*minlength="3" maxlength="32"\s+pattern="\[A-Za-z0-9_.\\-\]\{3,32\}"', page)
+    for name in ("password", "confirm_password"):
+        assert re.search(rf'name="{name}"[^>]*minlength="6" maxlength="128" required>', page), name
+    assert post(client, "/register", username="ab", password="hunter22", confirm_password="hunter22",
+                question=QUESTION, answer="rex").status_code == 200
+    register(client)
+    client.post("/logout", data={"csrf_token": CSRF})
+    reset = post(client, "/reset-password", username="pilot").data.decode()
+    for name in ("password", "confirm_password"):
+        assert re.search(rf'name="{name}"[^>]*minlength="6" maxlength="128" required>', reset), name
+    assert "<label>New Password" in reset and "<label>Confirm New Password" in reset
+    assert "<label>Password" in page and "<label>Confirm Password" in page
+
+
+def test_the_lobby_holds_a_character_name_to_what_the_game_takes(client):
+    register(client)
+    lobby = client.get("/").data.decode()
+    assert lobby.count(f'name="name" maxlength="{MAX_NAME_LENGTH}"') == 2
+    assert post(client, "/career/new", name="x" * (MAX_NAME_LENGTH + 1)).headers["Location"] == "/"
+    assert f"Character names can be at most {MAX_NAME_LENGTH} characters." in client.get("/").data.decode()
 
 
 def test_register_logs_in_and_goes_to_the_lobby(client):
@@ -104,12 +161,9 @@ def test_act_tick_returns_screen_and_skips_unchanged_html(client):
 def test_act_args_that_are_not_an_object_are_ignored(client, app):
     register(client)
     start_round(client)
-    with app.app_context():
-        before = db.load_save(1)[0]["shift"]["location"]
-    response = act(client, action="game.move", args=["north"])
+    response = act(client, action="room.door", args=["north"])
     assert "redirect" not in response.get_json()
-    with app.app_context():
-        assert db.load_save(1)[0]["shift"]["location"] == before
+    assert load(app)["shift"]["location"] == {"x": 0, "y": 0}
 
 
 def test_act_with_no_round_in_progress_goes_back_to_the_lobby(client):
@@ -225,8 +279,7 @@ def test_the_mode_is_a_drop_down_with_descriptions(client):
 def test_each_drop_down_mode_starts_a_round(client, app, mode):
     register(client)
     assert start_round(client, mode=mode).headers["Location"].endswith("/play")
-    with app.app_context():
-        assert db.load_save(1)[0]["shift"]["round"]["mode"] == mode
+    assert load(app)["shift"]["round"]["mode"] == mode
 
 
 def test_a_round_in_progress_hides_the_chooser_and_leaves_nothing_hidden(client):
@@ -290,6 +343,17 @@ def test_a_portfolio_account_links_to_one_user_only(app):
         assert db.get_user_by_portfolio("7")["id"] == first
 
 
+def test_an_account_with_no_save_starts_from_the_default_when_one_is_given(app):
+    def name_it(save, ui_state):
+        return "named", {**save, "career": "Ada"}, ui_state
+
+    with app.app_context():
+        user_id = db.create_user("pilot", "hash")
+        assert (db.update_character(user_id, name_it), db.load_save(user_id)) == (None, (None, None))
+        assert db.update_character(user_id, name_it, default=({"career": None}, {})) == "named"
+        assert db.load_save(user_id)[0] == {"career": "Ada"}
+
+
 def test_a_failed_update_leaves_the_character_as_it_was(client, app):
     register(client)
     start_round(client)
@@ -327,3 +391,10 @@ def test_delete_career_is_only_in_the_career_panel_and_only_with_a_career(client
     post(client, "/career/new", name="Ada")
     panel, rest = career_panel_and_the_rest(client.get("/").data.decode())
     assert panel.count('class="danger-zone"') == 1 and "danger-zone" not in rest
+
+
+def test_the_play_page_warns_that_a_lost_connection_may_have_dropped_the_last_action(client):
+    register(client)
+    start_round(client)
+    assert ('<div id="connection" class="connection hidden">Connection lost. Your last action may not have gone '
+            'through.</div>') in client.get("/play").get_data(as_text=True)

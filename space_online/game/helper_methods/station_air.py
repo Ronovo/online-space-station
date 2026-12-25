@@ -14,6 +14,8 @@ import random
 
 from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, hazard_rooms, room_hazard, start_hazard
+from space_online.game.helper_methods.health_bands import add_damage
+from space_online.game.helper_methods.npc_movement import everyone
 from space_online.game.helper_methods.rounds import (
     SHIFT_END_RANGE_SECONDS,
     SHUTTLE_ARRIVAL_SECONDS,
@@ -24,7 +26,6 @@ from space_online.game.objects.gases import (
     AIR,
     CARBON_DIOXIDE_MAX,
     GAS_TANK,
-    GASES,
     NITROUS_OXIDE_MAX,
     OXYGEN_MIN,
     OXYGEN_RICH,
@@ -89,7 +90,7 @@ TANK_EMPTY_TEXT = "Your tank is empty. You are breathing the station's air again
 
 
 def new_air():
-    return gas_mix.standard_air(STATION_AIR["volume"])
+    return gas_mix.mix_of(AIR, AIR_MOLES, ROOM_TEMP)
 
 
 def new_reservoir():
@@ -168,7 +169,7 @@ def pump_rate(player_data):
 
 def vent_station(player_data):
     """Dump VENT_SHARE of the station's air to space. The pump refills it from the reservoir."""
-    gas_mix.take(player_data["atmos"]["air"], VENT_SHARE * gas_mix.total_moles(player_data["atmos"]["air"]))
+    gas_mix.take_share(player_data["atmos"]["air"], VENT_SHARE)
 
 
 def time_factor(game):
@@ -196,8 +197,8 @@ def _breathe_tank(game, tank, seconds):
 def _flash(game, air):
     """Fuel in the air meets a spark: it all burns at once, burning everyone, and starts a fire somewhere."""
     gas_mix.burn_out(air, spark=True)
-    for member in [game.player_data, *game.station_crew]:
-        member["damage"]["burn"] = min(100, member["damage"]["burn"] + FLASH_BURN)
+    for member in everyone(game.player_data):
+        add_damage(member, "burn", FLASH_BURN)
     message = (f"The fuel in the station's air catches a spark and flashes into flame. Everyone is burned. "
                f"Burn damage: {game.player_data['damage']['burn']}%.")
     game.alert("Station Air", message, kind="error", note=True)
@@ -207,8 +208,7 @@ def _flash(game, air):
 
 
 def _fuel_kpa(air):
-    return sum(gas_mix.partial_pressure(air, STATION_AIR["volume"], gas)
-               for gas in air["moles"] if GASES[gas]["role"] == "fuel")
+    return gas_mix.kpa_at(gas_mix.role_moles(air, "fuel"), STATION_AIR["volume"], air["temp"])
 
 
 def tick_air(game, delta_seconds):
@@ -216,7 +216,7 @@ def tick_air(game, delta_seconds):
     player_data = game.player_data
     air = player_data["atmos"]["air"]
     hazards = [kind for _, kind in hazard_rooms(player_data)]
-    gas_mix.take(air, gas_mix.total_moles(air) * min(1.0, BREACH_VENT_SHARE * hazards.count("breach") * delta_seconds))
+    gas_mix.take_share(air, min(1.0, BREACH_VENT_SHARE * hazards.count("breach") * delta_seconds))
     gas_mix.convert(air, "Oxygen", "Carbon Dioxide", FIRE_OXYGEN_RATE * hazards.count("fire") * delta_seconds)
     if ("fire" in hazards or "wiring" in hazards) and _fuel_kpa(air) >= FLASH_POINT:
         _flash(game, air)
@@ -228,11 +228,10 @@ def tick_air(game, delta_seconds):
     gas_mix.convert(air, "Oxygen", "Carbon Dioxide", BREATH_RATE * breathers * delta_seconds)
 
     level = player_data["station_power"]["system_levels"]["life_support"]
-    gas_mix.take(air, gas_mix.total_moles(air) * min(1.0, SCRUB_SHARE * level / 10 * delta_seconds))
+    gas_mix.take_share(air, min(1.0, SCRUB_SHARE * level / 10 * delta_seconds))
     shortfall = gas_mix.moles_at(STANDARD_PRESSURE, STATION_AIR["volume"], air["temp"]) - gas_mix.total_moles(air)
     if shortfall > 0:
-        gas_mix.merge(air, gas_mix.take(player_data["atmos"]["reservoir"],
-                                        min(shortfall, pump_rate(player_data) * delta_seconds)))
+        gas_mix.move(player_data["atmos"]["reservoir"], air, min(shortfall, pump_rate(player_data) * delta_seconds))
 
     asleep = breath_effects(air)["time"]
     for npc in game.station_crew:

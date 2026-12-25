@@ -6,7 +6,7 @@
   <p class="muted">This is the first time {{ name }} has logged in here. If you already have a Space Station Explorer
     account, log in to it once to link it. After that, your portfolio account opens it on any device.</p>
   <form method="post" class="form-stack">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {{ csrf_field() }}
     <label>Username
       <input type="text" name="username" value="{{ username }}" autocomplete="username">
     </label>

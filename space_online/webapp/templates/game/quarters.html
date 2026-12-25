@@ -16,11 +16,5 @@
 </div>
 <div class="screen-bottom">
   {{ ui.floor(view.floor) }}
-  <div class="stack system-menu">
-    <div class="button-row">
-      {{ ui.btn(view.duties, "game.duties", cls="btn-wide") }}
-      {{ ui.btn("Hands", "game.hands", cls="btn-wide") }}
-      {% if view.pda %}{{ ui.btn(view.pda, "game.pda", cls="btn-wide") }}{% endif %}
-    </div>
-  </div>
+  {{ ui.system_menu(view, only=("duties", "hands", "pda")) }}
 </div>

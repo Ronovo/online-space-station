@@ -17,14 +17,17 @@ from space_online.game.helper_methods import gas_mix
 from space_online.game.helper_methods.hazards import start_hazard
 from space_online.game.helper_methods.health_bands import LIMBS, change_limb, limb_label
 from space_online.game.helper_methods.station_air import new_air, new_reservoir, tick_air
+from space_online.game.helper_methods.ui_panels import set_feedback
+from space_online.game.helper_methods.wording import capitalized
 from space_online.game.maps.donut import ATMOSPHERICS_KEY, location_key
 from space_online.game.objects.gases import AIR, CANISTER, DANGEROUS_GASES, GAS_TANK, ROOM_TEMP
-from space_online.game.objects.items import GAS_TANK_ID
+from space_online.game.objects.items import GAS_TANK_ID, tank_pressure
 
 CANISTER_SLOTS = 6
 CANISTER_FILL = 4500
+CANISTER_MOLES = gas_mix.moles_at(CANISTER_FILL, CANISTER["volume"], ROOM_TEMP)
 STARTING_CANISTERS = (AIR, AIR, {"Oxygen": 1.0}, {"Nitrogen": 1.0}, {"Plasma": 1.0}, None)
-DISPENSER_STOCK = round(2 * gas_mix.moles_at(CANISTER_FILL, CANISTER["volume"], ROOM_TEMP))
+DISPENSER_STOCK = round(2 * CANISTER_MOLES)
 CHAMBER = {"volume": 2500, "rated": 15000}
 PORTS = {"chamber": "Combustion Chamber Inlet", "reservoir": "Reservoir Port"}
 HEATER_RANGE = (100, 800)
@@ -40,7 +43,7 @@ REQUEST_PRESSURE = GAS_TANK["rated"] / 2
 def new_canister(number, fractions=None):
     """Canister `number`, filled to CANISTER_FILL at room temperature with `fractions` ({gas: share}), or empty."""
     if fractions:
-        mix = gas_mix.mix_of(fractions, gas_mix.moles_at(CANISTER_FILL, CANISTER["volume"], ROOM_TEMP), ROOM_TEMP)
+        mix = gas_mix.mix_of(fractions, CANISTER_MOLES, ROOM_TEMP)
     else:
         mix = gas_mix.empty_mix()
     return {"label": f"Canister {number}", "mix": mix, "port": None, "thermo": {"target": ROOM_TEMP, "on": False}}
@@ -59,6 +62,11 @@ def new_atmos():
     }
 
 
+def canister_at(slots, index):
+    """The canister in slots[index], or None for an empty slot or no slot."""
+    return slots[index] if index is not None and 0 <= index < len(slots) else None
+
+
 def move_canister(from_slots, index, to_slots):
     """Send the canister in from_slots[index] down the tube into the first free slot of to_slots, switching its
     heater off. Returns that slot's index, or None when there is no canister there, it is connected to a port, or
@@ -70,6 +78,23 @@ def move_canister(from_slots, index, to_slots):
     canister["thermo"]["on"] = False
     to_slots[free], from_slots[index] = canister, None
     return free
+
+
+def send_down_tube(game, state, from_slots, index, to_slots, destination):
+    """Send the canister in from_slots[index] down the tube into to_slots, which destination names ("the ..."), and
+    say on the panel how it went. Returns whether it was sent."""
+    canister = from_slots[index]
+    if canister["port"]:
+        set_feedback(state, f"Disconnect {canister['label']} first.", "warn")
+        return False
+    free = move_canister(from_slots, index, to_slots)
+    if free is None:
+        set_feedback(state, f"{capitalized(destination)} has no free slot.", "warn")
+        return False
+    message = f"{canister['label']} goes down the tube into slot {free + 1} of {destination}."
+    game.add_note(message)
+    set_feedback(state, message)
+    return True
 
 
 def dispense_into(atmos, canister, gas, amount):
@@ -107,7 +132,7 @@ def tank_holds(item, gas):
         return False
     mix = item["attributes"]["contents"]
     return (gas_mix.fractions(mix).get(gas, 0) >= REQUEST_PURITY
-            and gas_mix.pressure(mix, GAS_TANK["volume"]) >= REQUEST_PRESSURE)
+            and tank_pressure(mix) >= REQUEST_PRESSURE)
 
 
 def tank_index(player_data, gas):
@@ -139,6 +164,10 @@ def burst_if_over(game, container, spec, name):
     game.alert("Atmospherics", message, kind="warning", note=True)
     start_hazard(game, ATMOSPHERICS_KEY, kind)
     return True
+
+
+def burst_canister_if_over(game, canister):
+    return burst_if_over(game, canister, CANISTER, canister["label"])
 
 
 def burst_chamber_if_over(game):
@@ -190,6 +219,6 @@ def tick_atmos(game, delta_seconds):
         if canister["thermo"]["on"]:
             _run_thermo(canister, delta_seconds)
         gas_mix.burn(canister["mix"], delta_seconds)
-        burst_if_over(game, canister, CANISTER, canister["label"])
+        burst_canister_if_over(game, canister)
     _tick_chamber(game, delta_seconds)
     tick_air(game, delta_seconds)

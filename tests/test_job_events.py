@@ -1,297 +1,53 @@
 import pytest
 
 from helpers import (
-    board_shuttle,
-    choose,
+    at,
     crew,
+    ctx,
     drain,
     duty,
     fix_random,
     give,
     give_duty,
+    happen,
+    hurt_badly,
     in_room,
+    job_event,
     new_game,
     notes,
-    stowaway,
+    prefer,
+    recorder,
+    said,
 )
 from space_online.game.character_methods.character_creation import REQUESTABLE_JOBS
-from space_online.game.helper_methods import random_events, rounds
+from space_online.game.helper_methods import job_events
 from space_online.game.helper_methods.errands import DUTY_EXPIRY_SECONDS, MAX_OPEN_DUTIES, tick_duty_expiry
 from space_online.game.helper_methods.hazards import HAZARD_ROOM_KEYS, set_hazard
-from space_online.game.helper_methods.jail import is_jailed
-from space_online.game.helper_methods.random_events import (
-    EVENT_CATEGORIES,
+from space_online.game.helper_methods.game_clock import get_elapsed_seconds
+from space_online.game.helper_methods.jail import (
+    LAW_ABIDING_JOBS,
+    PETTY_CRIMES,
+    arrest_member,
+    release_member,
+    set_warrant,
+)
+from space_online.game.helper_methods.job_events import (
+    LOCKDOWN_DOOR_KEYS,
     SOLAR_TRIP_COOLDOWN_SECONDS,
     build_job_event,
 )
-from space_online.game.helper_methods.jail import LAW_ABIDING_JOBS, PETTY_CRIMES, set_warrant
-from space_online.game.helper_methods.power_constants import (
-    FAULTABLE_SYSTEMS,
-    LOW_POWER_SYSTEM_LEVELS,
-    fault_system,
-)
-from space_online.game.helper_methods.rounds import (
-    FLIGHT_EVENT_RANGE_SECONDS,
-    JOB_EVENT_INTERVAL_RANGE,
-    SHUTTLE_TRANSIT_SECONDS,
-    tick_round,
-)
-from space_online.game.maps.donut import (
-    BAR_KEY,
-    BOTANY_KEY,
-    BRIDGE_KEY,
-    DEPARTURES_KEY,
-    MEDBAY_KEY,
-    ROOMS,
-    location_from_key,
-)
+from space_online.game.helper_methods.power_constants import FAULTABLE_SYSTEMS, fault_system
+from space_online.game.helper_methods.station_power import POWER_MODE_LEVELS
+from space_online.game.helper_methods.rounds import JOB_EVENT_INTERVAL_RANGE
+from space_online.game.maps.donut import BAR_KEY, BOTANY_KEY, BRIDGE_KEY, MEDBAY_KEY, ROOMS
 from space_online.game.objects.botany_items import GROWTH_CLASS_SECONDS, GROWTH_STAGES, planted_from_seed
-from space_online.game.objects.chemicals import STORE_REMEDY_IDS
-from space_online.game.objects.drinks import COFFEE_RECIPES, MIXED_DRINKS, drink_item
-from space_online.game.objects.items import ALL_ITEMS, add_to_inventory, get_item_definition
-from space_online.game.special_rooms import bridge
-from space_online.game.special_rooms.bridge import LOCKDOWN_DOOR_KEYS
-
-CATEGORY = {event["title"]: event["type"] for event in random_events._static_events(None)}
-
-
-def by_title(title, pick):
-    """A random.choice that takes the event called title from a list of events and sends every other pick to pick."""
-    def choice(options):
-        options = list(options)
-        if options and all(isinstance(option, dict) and "effect" in option for option in options):
-            return next(option for option in options if option["title"] == title)
-        return pick(options)
-    return choice
-
-
-def prefer(wanted):
-    """A pick that takes wanted when it is offered, and the first option otherwise."""
-    return lambda options: wanted if wanted in options else options[0]
-
-
-def recorder(answer=lambda options: options[0]):
-    """A stand-in for random.choice, or random.randint, that answers with answer and keeps what each call was
-    offered in its offered list."""
-    def pick(*offered):
-        pick.offered.append(list(offered[0]) if len(offered) == 1 else offered)
-        return answer(*offered)
-    pick.offered = []
-    return pick
-
-
-def said(lines, title=None):
-    """The messages of these drained log lines, only those titled title when one is given."""
-    return [line["message"] for line in lines if title in (None, line["title"])]
+from space_online.game.objects.items import get_item_definition
 
 
 def jail_crew(game, sparing=()):
     """Jail every crew member whose job is not in sparing, and free the rest."""
     for npc in game.station_crew:
         npc["in_jail"] = npc["job"] not in sparing
-
-
-def happen(monkeypatch, game, title, pick=lambda options: options[0], randint=lambda low, high: high):
-    """Make the hallway or job event called title happen; every other random pick goes through pick and randint."""
-    category = CATEGORY.get(title)
-    pick_event = by_title(title, pick)
-
-    def choice(options):
-        options = list(options)
-        if options and all(option in EVENT_CATEGORIES for option in options):
-            return category
-        return pick_event(options)
-
-    fix_random(monkeypatch, random_events, pick=choice, randint=randint)
-    if category:
-        random_events.maybe_trigger_hallway_event(game)
-    else:
-        game.player_data["round"]["next_job_event_at"] = 0
-        random_events.tick_job_events(game)
-    alerts = drain(game)
-    assert [alert["title"] for alert in alerts] == [title]
-    return alerts[0]["message"]
-
-
-def test_most_steps_have_no_event(monkeypatch):
-    game = new_game()
-    fix_random(monkeypatch, random_events, roll=random_events.HALLWAY_EVENT_CHANCE)
-    random_events.maybe_trigger_hallway_event(game)
-    assert drain(game) == []
-
-
-def test_found_credits(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Found Credits")
-    assert message == "You found some credits on the floor!\n\nYou gained 200 credits."
-    assert game.player_data["credits"] == 1200
-    assert notes(game) == ["Found 200 credits. New balance: 1200 credits."]
-    assert game.event_messages is None
-
-
-def test_a_supply_crate_leaves_its_item_on_the_floor_to_pick_up(monkeypatch):
-    game = new_game()
-    first = next(iter(ALL_ITEMS))
-    message = happen(monkeypatch, game, "Supply Crate")
-    assert message.endswith(f"You found {ALL_ITEMS[first]['name']}. It's on the floor here.")
-    assert ([item["id"] for item in game.floor_here()], game.player_data["inventory"]) == ([first], [])
-    game.perform("game.pick_up", {"index": 0})
-    assert ([item["id"] for item in game.player_data["inventory"]], game.floor_here()) == ([first], [])
-
-
-def test_a_market_tip(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Market Tip")
-    tips = [f"Overheard in the hall: {item['text']}." for item in game.market_engine.news]
-    assert message.removeprefix("You overheard a market tip.\n\n") in tips
-    assert notes(game)[-1].removeprefix("Market Tip: ") in tips
-
-
-def test_a_market_tip_with_no_news_to_pin_it_on(monkeypatch):
-    game = new_game()
-    game.market_engine.news = []
-    message = happen(monkeypatch, game, "Market Tip")
-    assert message.endswith("You heard a stock tip, but there is no market news to pin it on.")
-    assert notes(game) == []
-
-
-@pytest.mark.parametrize("title", ["Lost Tourist", "Recycled Air Whiff", "Graffiti Tag"])
-def test_flavour_events_change_nothing(monkeypatch, title):
-    game = new_game()
-    message = happen(monkeypatch, game, title)
-    assert "\n\n" not in message
-    assert (game.player_data["credits"], notes(game)) == (1000, [])
-
-
-def test_a_station_announcement(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Announcement")
-    assert message.endswith("The PA system crackles: 'Reminder to all crew: safety protocols must be followed at all "
-                            "times.'")
-
-
-def test_with_the_communication_array_off_the_pa_gives_only_static(monkeypatch):
-    game = new_game()
-    game.player_data["station_power"]["system_levels"]["communication_array"] = 0
-    message = happen(monkeypatch, game, "Announcement")
-    assert message.endswith("The PA speakers crackle, but only static comes through.")
-    assert "Reminder" not in message
-
-
-def test_a_maintenance_bot(monkeypatch):
-    message = happen(monkeypatch, new_game(), "Bot Moves By", pick=prefer("maintenance"))
-    assert message.endswith("A maintenance bot rolls past, scrubbing the floor as it goes.")
-
-
-def test_a_security_bot_passes_an_honest_player(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Bot Moves By", pick=prefer("security"))
-    assert message.endswith("A security bot scans you briefly and continues on its patrol.")
-
-
-def test_a_security_bot_arrests_a_wanted_player(monkeypatch):
-    game = new_game()
-    game.player_data.update(warrant=True, warrant_reason="Smuggling")
-    message = happen(monkeypatch, game, "Bot Moves By", pick=prefer("security"))
-    assert message.endswith("A security bot locks onto you. You are wanted, and you are under arrest!\n"
-                            "Charge: Smuggling")
-    assert is_jailed(game.player_data)
-
-
-def test_a_medical_bot_with_nothing_to_treat(monkeypatch):
-    message = happen(monkeypatch, new_game(), "Bot Moves By", pick=prefer("medical"))
-    assert message.endswith("A medical bot stops beside you and runs a quick diagnostic.\n"
-                            "A medical bot scans you, finds nothing to treat, and rolls away.")
-
-
-def test_a_medical_bot_heals_a_limb(monkeypatch):
-    game = new_game()
-    game.player_data["limbs"]["head"] = 50
-    message = happen(monkeypatch, game, "Bot Moves By", pick=prefer("medical"))
-    assert message.endswith("Your Head was healed by 5% and is now at 55%.")
-    assert notes(game) == ["Medical bot healed Head: +5% (from 50% to 55%)"]
-
-
-def test_a_medical_bot_treats_damage(monkeypatch):
-    game = new_game()
-    game.player_data["damage"]["poison"] = 3
-    message = happen(monkeypatch, game, "Bot Moves By",
-                     pick=lambda options: "medical" if "medical" in options else options[-1])
-    assert message.endswith("Your poison damage was reduced by 3% (now 0%).")
-    assert notes(game) == ["Medical bot treated poison damage: -3% (from 3% to 0%)"]
-
-
-def test_a_vending_machine_spits_at_you(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Vending Machine Malfunction", pick=prefer("spit_out"))
-    assert message.endswith("The machine violently spits something out at you!\n"
-                            "Your Head took 5% damage and is now at 95%.")
-
-
-@pytest.mark.parametrize("outcome, ending", [
-    ("stuck", "You see a snack stuck against the glass, just out of reach."),
-    ("free_snack", "The machine clunks and a free snack drops into the tray.\n"
-                   "A free Snack drops into the tray. It's on the floor here."),
-])
-def test_a_vending_machine_sticks_or_pays_out(monkeypatch, outcome, ending):
-    game = new_game()
-    message = happen(monkeypatch, game, "Vending Machine Malfunction", pick=prefer(outcome))
-    assert message.endswith(ending)
-    assert game.player_data["inventory"] == []
-    assert [item["id"] for item in game.floor_here()] == (["snack"] if outcome == "free_snack" else [])
-
-
-def test_lost_credits_and_a_bumped_head(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Lost Credits")
-    assert message.endswith("\n\nYou lost 50 credits.\nYour Head took 10% damage and is now at 90%.")
-    assert game.player_data["credits"] == 950
-
-
-def test_losing_more_credits_than_you_carry_reports_what_you_lost(monkeypatch):
-    game = new_game()
-    game.player_data["credits"] = 20
-    message = happen(monkeypatch, game, "Lost Credits")
-    assert game.player_data["credits"] == 0
-    assert "You lost 20 credits." in message
-
-
-@pytest.mark.parametrize("title, limbs, damage", [
-    ("Small Explosion", {"head": 75}, {"burn": 15}),
-    ("Slip and Fall", {"head": 80}, {}),
-    ("Steam Leak", {"left_arm": 90}, {"burn": 30}),
-    ("Falling Debris", {"head": 65}, {}),
-    ("Maintenance Accident", {"right_leg": 80}, {}),
-    ("Chemical Spill", {"left_leg": 90}, {"burn": 15, "poison": 20}),
-])
-def test_bad_events_hurt(monkeypatch, title, limbs, damage):
-    game = new_game()
-    happen(monkeypatch, game, title)
-    for limb, health in limbs.items():
-        assert game.player_data["limbs"][limb] == health
-    assert {key: value for key, value in game.player_data["damage"].items() if value} == damage
-
-
-def test_a_steam_leak_scalds_an_arm_without_calling_it_blunt(monkeypatch):
-    game = new_game()
-    message = happen(monkeypatch, game, "Steam Leak")
-    assert "Your Left Arm took 10% damage and is now at 90%." in message
-    assert "blunt" not in message.lower()
-    assert notes(game)[-2] == "Suffered damage to Left Arm: Took 10% damage (from 100% to 90%)"
-
-
-def test_damage_tops_out_at_100(monkeypatch):
-    game = new_game()
-    game.player_data["damage"]["burn"] = 95
-    message = happen(monkeypatch, game, "Steam Leak")
-    assert game.player_data["damage"]["burn"] == 100
-    assert message.endswith("You suffered 30% burn damage! Total burn damage: 100%.")
-
-
-def test_effects_outside_an_event_report_on_their_own():
-    game = new_game()
-    random_events.add_credits(game, 5)
-    assert drain(game) == [{"title": "Credits Added", "message": "You gained 5 credits.", "kind": "info"}]
 
 
 def giver(job):
@@ -339,48 +95,62 @@ def test_errands_only_come_from_crew_who_are_aboard():
     ("Civilian", "Staff Assistant"), ("Civilian", "Botanist"), ("Civilian", "Bartender"), ("Medical", "Doctor"),
     ("Administration", "Captain"),
 ])
-def test_no_new_duty_while_the_board_is_full(department, job):
+def test_no_new_duty_while_the_board_is_full(monkeypatch, department, job):
     game = new_game(department, job)
-    add_to_inventory(game.player_data, get_item_definition("tomato"))
+    give(game, "tomato")
     for _ in range(MAX_OPEN_DUTIES - 1):
         give_duty(game, kind="help", room=BAR_KEY, summary="Busy")
-    assert build_job_event(game) is not None
+    assert job_event(monkeypatch, game, roll=0.99) is not None
     give_duty(game, kind="help", room=BAR_KEY, summary="Busy")
+    assert job_event(monkeypatch, game, roll=0.99) is None
+
+
+@pytest.mark.parametrize("department, job", [
+    ("Civilian", "Staff Assistant"), ("Civilian", "Botanist"), ("Supply", "Miner"), ("Administration", "Captain"),
+])
+def test_crew_who_are_locked_up_send_no_duties(department, job):
+    game = give(new_game(department, job), "tomato")
+    assert build_job_event(game) is not None
+    jail_crew(game)
     assert build_job_event(game) is None
 
 
-def test_hallway_events_still_happen_while_the_board_is_full(monkeypatch):
-    game = new_game()
-    for _ in range(MAX_OPEN_DUTIES):
-        give_duty(game, kind="help", room=BAR_KEY, summary="Busy")
-    assert happen(monkeypatch, game, "Lost Tourist").startswith("A confused visitor")
+def test_a_giver_too_hurt_to_work_sends_no_duty():
+    game = botanist_holding("tomato")
+    hurt_badly(crew(game, "Bartender"))
+    assert build_job_event(game) is None
 
 
 def test_a_job_brings_its_next_event_on_the_clock_and_not_in_a_fight(monkeypatch):
     game = new_game()
-    fix_random(monkeypatch, random_events, randint=lambda low, high: low)
+    fix_random(monkeypatch, job_events, randint=lambda low, high: low)
     round_ = game.player_data["round"]
     round_["next_job_event_at"] = 100
     game.player_data["game_clock"]["elapsed_seconds"] = 99
-    random_events.tick_job_events(game)
+    job_events.tick_job_events(game)
     assert game.player_data["duties"] == []
     game.player_data["game_clock"]["elapsed_seconds"] = 100
-    random_events.tick_job_events(game)
+    job_events.tick_job_events(game)
     assert len(game.player_data["duties"]) == 1
     assert round_["next_job_event_at"] == 100 + JOB_EVENT_INTERVAL_RANGE[0]
     game.player_data.update(fight={"kind": "monster"})
     game.player_data["game_clock"]["elapsed_seconds"] = 1000
-    random_events.tick_job_events(game)
+    job_events.tick_job_events(game)
     assert (len(game.player_data["duties"]), round_["next_job_event_at"]) == (1, 1000 + JOB_EVENT_INTERVAL_RANGE[0])
 
 
-def test_hallway_events_never_bring_job_events(monkeypatch):
+def test_a_jailed_player_gets_no_job_event_until_the_next_one_is_due(monkeypatch):
     game = new_game()
-    pick = recorder()
-    fix_random(monkeypatch, random_events, pick=pick, randint=lambda low, high: low)
-    random_events.maybe_trigger_hallway_event(game)
-    assert pick.offered[0] == ["good", "neutral", "bad"]
-    assert game.player_data["duties"] == []
+    fix_random(monkeypatch, job_events, randint=lambda low, high: low)
+    round_ = game.player_data["round"]
+    arrest_member(game.player_data, game=game)
+    at(game, round_["next_job_event_at"], job_events.tick_job_events)
+    waited = round_["next_job_event_at"]
+    assert (game.player_data["duties"], waited) == ([], get_elapsed_seconds(game.player_data)
+                                                    + JOB_EVENT_INTERVAL_RANGE[0])
+    release_member(game.player_data, game=game)
+    at(game, waited, job_events.tick_job_events)
+    assert len(game.player_data["duties"]) == 1
 
 
 def test_an_engineer_finds_a_system_faulted(monkeypatch):
@@ -416,7 +186,7 @@ def test_with_every_system_faulted_only_the_solar_array_fails(monkeypatch):
 def test_solar_panels_already_down_are_not_reported_down_again(monkeypatch):
     game = new_game("Engineering", "Engineer")
     game.player_data["station_power"]["solar_charging"] = False
-    happen(monkeypatch, game, "System Fault", pick=lambda o: o[0])
+    happen(monkeypatch, game, "System Fault")
 
 
 def test_an_engineer_with_nothing_left_to_go_wrong_gets_no_event():
@@ -460,13 +230,11 @@ def test_the_botanist_gets_no_crop_request_with_no_bartender():
 def test_the_bartender_gets_a_drink_order(monkeypatch):
     game = new_game("Civilian", "Bartender")
     patron = game.station_crew[0]["name"]
-    drink = next(iter(MIXED_DRINKS))
-    price = MIXED_DRINKS[drink]["price"]
-    message = happen(monkeypatch, game, "Drink Order")
-    assert message == f"{patron} orders a {drink}. Mix one and serve it from the Bartender Station for {price} credits."
-    assert duty(game) == {"kind": "serve", "room": BAR_KEY, "item": drink, "patron": patron,
-                          "reward": price, "summary": f"Serve a {drink} to {patron} ({price} cr)"}
-    assert notes(game) == [f"{patron} ordered a {drink} for {price} credits."]
+    message = happen(monkeypatch, game, "Drink Order", roll=0.99)
+    assert message == f"{patron} orders a Screwdriver. Mix one and serve it from the Bartender Station for 25 credits."
+    assert duty(game) == {"kind": "serve", "room": BAR_KEY, "item": "drink_screwdriver", "patron": patron,
+                          "reward": 25, "summary": f"Serve a Screwdriver to {patron} (25 cr)"}
+    assert notes(game) == [f"{patron} ordered a Screwdriver for 25 credits."]
 
 
 def test_the_doctor_gets_a_patient(monkeypatch):
@@ -526,7 +294,7 @@ def test_a_command_request_waits_on_the_duties_board_with_no_pop_up(monkeypatch)
     _, request = command_request(monkeypatch, game, "life_support")
     assert game.view()["choice"] is None
     game.open_panel("duties")
-    shown = game.view()["panel"]["ctx"]["duties"]
+    shown = ctx(game)["duties"]
     assert [(entry["summary"], entry["answer"]) for entry in shown] == [
         ("Engineering needs approval to divert power to life support", True)]
     for action in ("approve_request", "deny_request"):
@@ -547,6 +315,19 @@ def test_approving_a_command_request_to_power_life_support(monkeypatch):
     assert (game.player_data["duties"], game.player_data["round"]["duties_done"]) == ([], 1)
 
 
+def test_approving_life_support_on_a_dead_battery_powers_nothing(monkeypatch):
+    game = new_game("Administration", "Captain")
+    power = game.player_data["station_power"]
+    power["battery_level"] = 0
+    power["system_levels"]["life_support"] = 0
+    _, request = command_request(monkeypatch, game, "life_support")
+    answer(game, request)
+    assert power["system_levels"]["life_support"] == 0
+    assert said(drain(game), "Command Request") == [
+        "Approved. The battery is dead. Life support can't run until it has some charge."]
+    assert game.player_data["duties"] == []
+
+
 def test_denying_a_command_request_changes_nothing(monkeypatch):
     game = new_game("Administration", "Captain")
     _, request = command_request(monkeypatch, game, "power_saving")
@@ -564,7 +345,7 @@ def test_approving_power_saving_says_what_it_changed(monkeypatch):
     _, request = command_request(monkeypatch, game, "power_saving")
     answer(game, request)
     power = game.player_data["station_power"]
-    assert (power["power_mode"], power["system_levels"]) == ("low", LOW_POWER_SYSTEM_LEVELS)
+    assert (power["power_mode"], power["system_levels"]) == ("low", POWER_MODE_LEVELS["low"])
     changes = "Life Support 0 to 7, Hallway Lighting 6 to 3, Communication Array 5 to 2."
     assert said(drain(game), "Command Request") == [f"Approved. The station is now in Power Saving mode. {changes}"]
     assert notes(game)[-1].endswith(f"The station is now in Power Saving mode. {changes}")
@@ -572,7 +353,7 @@ def test_approving_power_saving_says_what_it_changed(monkeypatch):
 
 def test_approving_power_saving_with_the_levels_already_set_to_it_lists_no_change(monkeypatch):
     game = new_game("Administration", "Captain")
-    game.player_data["station_power"]["system_levels"].update(LOW_POWER_SYSTEM_LEVELS)
+    game.player_data["station_power"]["system_levels"].update(POWER_MODE_LEVELS["low"])
     _, request = command_request(monkeypatch, game, "power_saving")
     answer(game, request)
     assert said(drain(game), "Command Request") == ["Approved. The station is now in Power Saving mode."]
@@ -657,7 +438,7 @@ def test_no_warrant_request_without_a_suspect(monkeypatch):
     jail_crew(game, sparing=LAW_ABIDING_JOBS)
     pick = recorder()
     happen(monkeypatch, game, "Command Request", pick=pick)
-    assert pick.offered[0] == ["lockdown", "power_saving"]
+    assert pick.offered[0] == ["lockdown"]
 
 
 def test_the_hop_gets_an_access_request_from_the_crew(monkeypatch):
@@ -705,25 +486,25 @@ def test_the_doctor_only_asks_a_staff_assistant_for_a_medkit_they_have(monkeypat
     assert "medkit" in errands_offered(monkeypatch, game)
     game.player_data["locker_inventory"] = [item for item in locker if item.get("id") != "medkit"]
     assert "medkit" not in errands_offered(monkeypatch, game)
-    add_to_inventory(game.player_data, get_item_definition("medkit"))
+    give(game, "medkit")
     assert "medkit" in errands_offered(monkeypatch, game)
 
 
 @pytest.mark.parametrize("state, comes", [("idle", True), ("called", True), ("docked", False), ("transit", False)])
 def test_no_job_event_once_the_shuttle_has_docked(monkeypatch, state, comes):
     game = new_game()
-    fix_random(monkeypatch, random_events, randint=lambda low, high: low)
+    fix_random(monkeypatch, job_events, randint=lambda low, high: low)
     round_ = game.player_data["round"]
     round_["shuttle"]["state"] = state
     round_["next_job_event_at"] = 0
-    random_events.tick_job_events(game)
+    job_events.tick_job_events(game)
     assert (bool(game.player_data["duties"]), round_["next_job_event_at"]) == (comes, JOB_EVENT_INTERVAL_RANGE[0])
 
 
 def captain_requests(monkeypatch, game):
     """The Command Requests the Captain could be sent right now."""
     pick = recorder()
-    fix_random(monkeypatch, random_events, pick=pick, randint=lambda low, high: low)
+    fix_random(monkeypatch, job_events, pick=pick, randint=lambda low, high: low)
     event = build_job_event(game)
     return pick.offered[0] if event else []
 
@@ -776,6 +557,10 @@ def test_no_crop_request_with_nothing_in_hand_or_growing():
     assert build_job_event(game) is None
 
 
+def test_no_crop_request_for_carried_produce_the_kitchen_does_not_use():
+    assert build_job_event(botanist_holding("aloe")) is None
+
+
 def test_a_crop_request_for_produce_in_hand_runs_out_as_usual(monkeypatch):
     game = botanist_holding("carrot")
     happen(monkeypatch, game, "Crop Request")
@@ -817,170 +602,3 @@ def test_the_solar_array_trips_at_most_once_in_its_cooldown(monkeypatch):
     assert pick.offered[1] == ["fault"]
     game.player_data["game_clock"]["elapsed_seconds"] = SOLAR_TRIP_COOLDOWN_SECONDS
     assert happen(monkeypatch, game, "Solar Panels Offline", pick=pick).startswith("The solar panels have shut down")
-
-
-# --- The in-flight event -----------------------------------------------------------
-
-def flying(strapped=True, seat=0):
-    """A game in its shuttle's flight, with the first seat crew members aboard, unhurt and nothing logged yet."""
-    game = board_shuttle(new_game())
-    for npc in game.station_crew[:seat]:
-        npc["location"] = location_from_key(DEPARTURES_KEY)
-    game.player_data["round"]["strapped"] = strapped
-    game.player_data["game_clock"]["elapsed_seconds"] = game.player_data["round"]["shuttle"]["until"]
-    tick_round(game)
-    game.player_data["limbs"] = {limb: 100 for limb in game.player_data["limbs"]}
-    drain(game)
-    return game
-
-
-def in_flight(monkeypatch, game, title, pick=lambda options: options[0], roll=0.0):
-    """Make the in-flight event called title happen; every other random pick goes through pick and roll."""
-    fix_random(monkeypatch, random_events, roll=roll, pick=by_title(title, pick))
-    game.player_data["game_clock"]["elapsed_seconds"] = game.player_data["round"]["flight_event_at"]
-    random_events.tick_flight_event(game)
-    return drain(game)
-
-
-def test_one_thing_happens_on_the_flight_at_a_time_picked_as_the_shuttle_leaves():
-    game = flying()
-    round_ = game.player_data["round"]
-    departed = round_["shuttle"]["until"] - SHUTTLE_TRANSIT_SECONDS
-    low, high = FLIGHT_EVENT_RANGE_SECONDS
-    assert departed + low <= round_["flight_event_at"] <= departed + high
-    game.player_data["game_clock"]["elapsed_seconds"] = round_["flight_event_at"] - 1
-    random_events.tick_flight_event(game)
-    assert drain(game) == []
-    game.player_data["game_clock"]["elapsed_seconds"] = round_["flight_event_at"]
-    random_events.tick_flight_event(game)
-    assert len(drain(game)) == 1
-    assert round_["flight_event_at"] is None
-    random_events.tick_flight_event(game)
-    assert drain(game) == []
-
-
-def test_nothing_happens_on_the_flight_while_the_shuttle_is_docked():
-    game = board_shuttle(new_game())
-    drain(game)
-    assert game.player_data["round"]["flight_event_at"] is None
-    random_events.tick_flight_event(game)
-    assert drain(game) == []
-
-
-def test_a_fight_aboard_takes_the_place_of_the_flight_event(monkeypatch):
-    game = flying()
-    stowaway(game)
-    game.player_data["game_clock"]["elapsed_seconds"] = 10 ** 6
-    random_events.tick_flight_event(game)
-    assert (game.player_data["round"]["flight_event_at"], drain(game)) == (None, [])
-
-    monkeypatch.setattr(rounds, "DEPARTURE_HOOKS", [stowaway])
-    assert flying().player_data["round"]["flight_event_at"] is None
-
-
-def coffee(game):
-    add_to_inventory(game.player_data, drink_item("Coffee", COFFEE_RECIPES["Coffee"]))
-
-
-def test_turbulence_spares_a_player_who_is_strapped_in(monkeypatch):
-    game = flying()
-    coffee(game)
-    assert said(in_flight(monkeypatch, game, "Turbulence")) == [
-        "The shuttle bucks and drops through a patch of turbulence.\n\nYou are held fast and ride it out."]
-    assert (set(game.player_data["limbs"].values()), len(game.player_data["inventory"])) == ({100}, 1)
-
-
-@pytest.mark.parametrize("carrying, spilled", [(True, "\nYour coffee goes everywhere."), (False, "")])
-def test_turbulence_throws_a_player_who_is_up_and_spills_their_coffee(monkeypatch, carrying, spilled):
-    game = flying(strapped=False)
-    if carrying:
-        coffee(game)
-    assert said(in_flight(monkeypatch, game, "Turbulence")) == [
-        "The shuttle bucks and drops through a patch of turbulence.\n\nYour Head took 15% damage and is now "
-        f"at 85%.{spilled}"]
-    assert game.player_data["inventory"] == []
-
-
-def test_giving_a_crew_member_taken_ill_the_remedy_they_need(monkeypatch):
-    game = flying(seat=1)
-    patient = game.station_crew[0]
-    add_to_inventory(game.player_data, get_item_definition("antitoxin"))
-    credits = game.player_data["credits"]
-    assert said(in_flight(monkeypatch, game, "Taken Ill", pick=prefer("antitoxin"))) == [
-        f"{patient['name']} ({patient['job']}) is doubled over with food poisoning."]
-    assert game.view()["choice"]["buttons"] == ["Give Them a Remedy", "Leave It to the Medics"]
-    choose(game, "Give Them a Remedy")
-    assert said(drain(game)) == [
-        f"You give {patient['name']} your Antitoxin. They feel better at once and pay you 80 credits."]
-    assert (game.player_data["credits"], game.player_data["inventory"]) == (credits + 80, [])
-
-
-@pytest.mark.parametrize("remedy, hint", [
-    ("antitoxin", " Maybe if I had an Antitoxin, I could have helped them."),
-    ("burn_salve", " Maybe if I had a Burn Salve, I could have helped them."),
-])
-def test_leaving_them_to_the_medics_wonders_what_would_have_helped(monkeypatch, remedy, hint):
-    game = flying(seat=1)
-    patient = game.station_crew[0]
-    in_flight(monkeypatch, game, "Taken Ill", pick=prefer(remedy))
-    assert game.view()["choice"]["buttons"] == ["Leave It to the Medics"]
-    choose(game, "Leave It to the Medics")
-    assert said(drain(game)) == [f"You leave {patient['name']} to the shuttle's medics.{hint}"]
-
-
-def test_leaving_them_to_the_medics_with_the_remedy_in_hand_gives_no_hint(monkeypatch):
-    game = flying(seat=1)
-    add_to_inventory(game.player_data, get_item_definition("healing_gel"))
-    in_flight(monkeypatch, game, "Taken Ill", pick=prefer("healing_gel"))
-    choose(game, "Leave It to the Medics")
-    assert said(drain(game)) == [f"You leave {game.station_crew[0]['name']} to the shuttle's medics."]
-    assert len(game.player_data["inventory"]) == 1
-
-
-def test_a_remedy_given_away_before_the_answer_is_not_given_twice(monkeypatch):
-    game = flying(seat=1)
-    add_to_inventory(game.player_data, get_item_definition("oxygen_tonic"))
-    in_flight(monkeypatch, game, "Taken Ill", pick=prefer("oxygen_tonic"))
-    game.player_data["inventory"] = []
-    credits = game.player_data["credits"]
-    choose(game, "Give Them a Remedy")
-    assert (drain(game), game.player_data["credits"]) == ([], credits)
-
-
-def test_nobody_is_taken_ill_with_nobody_in_the_seats():
-    game = flying()
-    game.station_crew[0].update(location=location_from_key(DEPARTURES_KEY), in_jail=True)
-    assert random_events._taken_ill(game) is None
-
-
-def test_every_remedy_has_an_ailment_it_treats():
-    assert set(random_events.FLIGHT_AILMENTS) == set(STORE_REMEDY_IDS)
-
-
-@pytest.mark.parametrize("roll, hurt", [(0.0, ["Injury", "Item Found"]), (0.99, ["Item Found"])])
-def test_grabbing_loose_cargo_gets_an_item_and_maybe_a_knock(monkeypatch, roll, hurt):
-    game = flying()
-    assert said(in_flight(monkeypatch, game, "Loose Cargo", roll=roll)) == [
-        "A crate breaks loose from the cargo netting and slides down the aisle toward you."]
-    choose(game, "Grab It")
-    assert [line["title"] for line in drain(game)] == hurt
-    assert len(game.player_data["inventory"]) == 1
-
-
-def test_letting_loose_cargo_slide(monkeypatch):
-    game = flying()
-    in_flight(monkeypatch, game, "Loose Cargo")
-    choose(game, "Let It Slide")
-    assert said(drain(game)) == ["You let it slide. It thuds against the bulkhead and stays there."]
-    assert game.player_data["inventory"] == []
-
-
-@pytest.mark.parametrize("label, reply", [
-    ("It Went Well", "You tell Central Command the shift went well. They log it and sign off."),
-    ("It Was Rough", "You tell Central Command it was a rough shift. They promise a full debrief and sign off."),
-])
-def test_central_command_asks_how_the_shift_went(monkeypatch, label, reply):
-    game = flying()
-    assert [line["title"] for line in in_flight(monkeypatch, game, "Central Command")] == ["Central Command"]
-    choose(game, label)
-    assert said(drain(game)) == [reply]

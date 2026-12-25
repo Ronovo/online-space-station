@@ -18,22 +18,13 @@ player_data["round"] counts duties_done and duties_missed for the shift report.
 
 import uuid
 
+from space_online.game.helper_methods.credits import pay_credits
 from space_online.game.helper_methods.game_clock import format_elapsed, get_elapsed_seconds
 from space_online.game.helper_methods.ui_panels import register_panel
 
 ROOM_ERRAND_KINDS = ("deliver", "help")
 MAX_OPEN_DUTIES = 3
 DUTY_EXPIRY_SECONDS = 6 * 60
-
-
-def with_article(name):
-    """'a tomato', 'an Old Fashioned': name after its indefinite article."""
-    return f"{'an' if name[0].lower() in 'aeiou' else 'a'} {name}"
-
-
-def counted(count, noun):
-    """'1 share', '3 shares': count with its noun, plural unless the count is one."""
-    return f"{count} {noun}{'' if count == 1 else 's'}"
 
 
 def open_duties(player_data, kinds=None, room=None):
@@ -75,13 +66,13 @@ def record_duty_done(player_data):
     player_data["round"]["duties_done"] += 1
 
 
-def finish_duty(game, duty, note, message, reward=0):
+def finish_duty(game, duty, note, message, reward=0, title="Duty Done"):
     """Pay reward, take the duty off the board, and tell the player."""
     player_data = game.player_data
-    player_data["credits"] += reward
+    pay_credits(player_data, reward)
     player_data["duties"].remove(duty)
     record_duty_done(player_data)
-    game.alert("Duty Done", message, note=note)
+    game.alert(title, message, note=note)
 
 
 def tick_duty_expiry(game):
@@ -101,7 +92,7 @@ def duties_panel(game, state):
     elapsed = get_elapsed_seconds(player_data)
     round_ = player_data["round"]
     return {
-        "job": player_data["job"],
+        "title": f"Duties: {player_data['job']}",
         "duties": [{"id": duty["id"], "summary": duty["summary"], "left": format_elapsed(duty["expires_at"] - elapsed),
                     "answer": duty["kind"] == "command"}
                    for duty in player_data["duties"]],

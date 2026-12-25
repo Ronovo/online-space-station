@@ -2,7 +2,24 @@ from itertools import count
 
 import pytest
 
-from helpers import at, crew, fix_random, hold, messages, new_game, notes, seated, station, threat
+from helpers import (
+    at,
+    board_shuttle,
+    choose,
+    crew,
+    ctx,
+    drain,
+    fix_random,
+    give,
+    hold,
+    messages,
+    new_game,
+    notes,
+    seat,
+    seated,
+    station,
+    threat,
+)
 from space_online.game.helper_methods import antagonists, combat
 from space_online.game.helper_methods.antagonists import (
     ACTS,
@@ -17,18 +34,17 @@ from space_online.game.helper_methods.antagonists import (
     threat_score,
     tick_threats,
 )
-from space_online.game.helper_methods.jail import LAW_ABIDING_JOBS
+from space_online.game.helper_methods.jail import LAW_ABIDING_JOBS, scan_room_for_warrants
 from space_online.game.helper_methods.power_constants import FAULTABLE_SYSTEMS
 from space_online.game.helper_methods.rounds import (
     ANTAGONIST,
-    DEPARTURE_HOOKS,
     PEACEFUL,
     SHUTTLE_LOCKOUT_SECONDS,
     SHUTTLE_URGENT_ARRIVAL_SECONDS,
     round_over,
+    tick_round,
 )
-from space_online.game.maps.donut import BAR_KEY, DEPARTURES_KEY, location_from_key
-from space_online.game.objects.items import add_to_inventory, get_item_definition
+from space_online.game.maps.donut import BAR_KEY, location_from_key
 
 
 def rolls(monkeypatch, **fixed):
@@ -38,7 +54,7 @@ def rolls(monkeypatch, **fixed):
 def test_a_peaceful_round_has_no_threats():
     game = new_game()
     assert (game.player_data["threats"], new_threats(PEACEFUL, game.station_crew)) == ([], [])
-    assert alert_level(game.player_data) == ("Green", "#00FF00")
+    assert alert_level(game.player_data) == ("Green", "ok")
 
 
 def test_a_round_has_one_to_three_threats_of_different_kinds():
@@ -87,7 +103,7 @@ def test_a_threat_waits_for_its_time_then_acts_in_secret(monkeypatch):
     game = station(threat("Alien", starts_at=300, next_act_at=300))
     rolls(monkeypatch)
     tick_threats(at(game, 299))
-    assert (game.player_data["threats"][0]["acts"], game._messages) == (0, [])
+    assert (game.player_data["threats"][0]["acts"], messages(game)) == (0, [])
     tick_threats(at(game, 300))
     victim = game.station_crew[0]
     assert messages(game) == [("Station Incident", f"{victim['name']} was found badly hurt."),
@@ -163,7 +179,19 @@ def test_a_move_that_has_nothing_left_to_do_passes_quietly(monkeypatch):
     assert (ACTS["maul"](game, bot), ACTS["poison"](game, bot)) == (None, None)
 
     tick_threats(game)
-    assert (bot["acts"], messages(game)) == (1, [("Station Alert", "The station is now at Yellow alert.")])
+    assert (bot["acts"], messages(game)) == (0, [])
+
+
+def test_a_threat_whose_first_choice_can_do_nothing_makes_another_move(monkeypatch):
+    game = station(threat("Space Pirate"))
+    game.player_data["credits"] = 0
+    rolls(monkeypatch)
+    tick_threats(game)
+    victim = game.station_crew[0]
+    assert messages(game) == [("Station Incident", f"{victim['name']} was found badly hurt."),
+                              ("Station Alert", "The station is now at Yellow alert.")]
+    assert [incident["what"] for incident in game.player_data["incidents"]] == [
+        f"{victim['name']} was found badly hurt."]
 
 
 def test_a_hidden_crew_member_shows_itself_by_attacking(monkeypatch):
@@ -283,7 +311,7 @@ def test_a_revealed_threat_on_your_hallway_tile_attacks_you(monkeypatch):
     assert (fight["kind"], fight["threat"], fight["enemy"]["name"], fight["enemy"]["hp"]) == (
         "threat", 0, "the Wizard", 45)
     assert fight["log"] == ["The Wizard is here, and comes straight at you!"]
-    assert game._messages == []
+    assert messages(game) == []
 
 
 def test_a_threat_elsewhere_on_the_station_leaves_you_alone(monkeypatch):
@@ -334,7 +362,7 @@ def test_beating_a_threat_arrests_or_destroys_it(monkeypatch):
 
 def test_security_can_stun_and_handcuff_a_threat(monkeypatch):
     game = duel(monkeypatch, left="stun_baton")
-    add_to_inventory(game.player_data, get_item_definition("handcuffs"))
+    give(game, "handcuffs")
     game.perform("fight.stun", {})
     game.perform("fight.cuff", {})
     assert game.player_data["threats"][0]["fate"] == "handcuffed and arrested by you"
@@ -366,9 +394,16 @@ def test_a_fight_aboard_the_shuttle_in_flight_cannot_be_waited_out(monkeypatch):
 AT_THE_SHUTTLE_DOOR = {"x": 1, "y": 0}
 
 
+def boarded(*threats, **player):
+    """An Antagonist round with these threats: the player strapped in aboard the docked shuttle, nothing logged."""
+    game = board_shuttle(station(*threats, **player))
+    game.perform("room.strap", {})
+    drain(game)
+    return game
+
+
 def shuttle_leaves(game):
-    (hook,) = [hook for hook in DEPARTURE_HOOKS if hook.__module__ == antagonists.__name__]
-    hook(game)
+    return at(game, game.player_data["round"]["shuttle"]["until"], tick_round)
 
 
 def picks(*indexes):
@@ -392,7 +427,7 @@ def test_a_revealed_threat_makes_for_the_shuttle_door_once_it_has_docked(monkeyp
 
 def test_threats_that_do_not_make_the_shuttle_are_left_behind(monkeypatch):
     rolls(monkeypatch)
-    game = station()
+    game = boarded()
     host = crew(game, "Chef")
     game.player_data["threats"] = [threat(acts=0), threat("Alien", fate="destroyed by you", acts=3), revealed("Vampire"),
                                    threat("Rogue Bot", acts=2), threat("Traitor", crew_name=host["name"], acts=1)]
@@ -405,12 +440,12 @@ def test_threats_that_do_not_make_the_shuttle_are_left_behind(monkeypatch):
 
 def test_a_threat_at_the_shuttle_door_is_aboard_and_fights_you_at_full_health_when_it_picks_you_first(monkeypatch):
     rolls(monkeypatch)
-    game = station(revealed(location=AT_THE_SHUTTLE_DOOR))
+    game = boarded(revealed(location=AT_THE_SHUTTLE_DOOR))
     shuttle_leaves(game)
     assert game.player_data["fight"]["log"] == ["The Wizard has slipped aboard the shuttle, and comes straight at you!"]
     assert game.player_data["fight"]["enemy"]["hp"] == THREAT_TYPES["Wizard"]["hp"]
 
-    game = station(revealed(location=AT_THE_SHUTTLE_DOOR))
+    game = boarded(revealed(location=AT_THE_SHUTTLE_DOOR))
     seated(game, "Chef", "Miner")
     shuttle_leaves(game)
     assert (game.player_data["fight"]["enemy"]["hp"], len(game.station_crew)) == (THREAT_TYPES["Wizard"]["hp"], 15)
@@ -418,7 +453,7 @@ def test_a_threat_at_the_shuttle_door_is_aboard_and_fights_you_at_full_health_wh
 
 def test_a_hidden_threat_is_aboard_when_the_crew_member_it_hides_as_boarded(monkeypatch):
     rolls(monkeypatch)
-    game = station()
+    game = boarded()
     (host,) = seated(game, "Chef")
     game.player_data["threats"] = [threat("Traitor", crew_name=host["name"], acts=1)]
     shuttle_leaves(game)
@@ -430,14 +465,14 @@ def test_a_hidden_threat_is_aboard_when_the_crew_member_it_hides_as_boarded(monk
 
 
 def test_a_threat_that_goes_for_the_crew_first_kills_them_and_reaches_you_hurt(monkeypatch):
-    game = station(revealed(location=AT_THE_SHUTTLE_DOOR))
+    game = boarded(revealed(location=AT_THE_SHUTTLE_DOOR))
     chef, miner, doctor = seated(game, "Chef", "Miner", "Doctor")
     doctor["limbs"] = {limb: 10 for limb in doctor["limbs"]}
     aboard = [member for member in game.station_crew if member in (chef, miner, doctor)]
     rolls(monkeypatch, pick=picks(1 + aboard.index(miner), 0))
     shuttle_leaves(game)
     killed = f"The Wizard goes for {miner['name']} (Miner) aboard the shuttle and kills them."
-    assert messages(game) == [("Crew Shuttle", killed)]
+    assert messages(game)[1:] == [("Crew Shuttle", killed)]
     assert notes(game)[-1] == killed
     assert (miner in game.station_crew, chef in game.station_crew) == (False, True)
     fight = game.player_data["fight"]
@@ -446,16 +481,15 @@ def test_a_threat_that_goes_for_the_crew_first_kills_them_and_reaches_you_hurt(m
 
 
 def test_enough_crew_aboard_bring_a_threat_down_before_it_reaches_you_and_the_next_one_moves(monkeypatch):
-    game = station(revealed(location=AT_THE_SHUTTLE_DOOR), revealed("Space Pirate", location=AT_THE_SHUTTLE_DOOR))
-    for member in game.station_crew:
-        member["location"] = location_from_key(DEPARTURES_KEY)
+    game = boarded(revealed(location=AT_THE_SHUTTLE_DOOR), revealed("Space Pirate", location=AT_THE_SHUTTLE_DOOR))
+    seat(*game.station_crew)
     first, second = game.station_crew[:2]
     rolls(monkeypatch, pick=picks(1, 1, 0))
     shuttle_leaves(game)
     wizard, pirate = game.player_data["threats"]
     assert (wizard["fate"], wizard["hp"]) == ("brought down by the crew aboard the shuttle",
                                               45 - 2 * round(45 * antagonists.SHUTTLE_CREW_HIT_MAX))
-    assert messages(game) == [
+    assert messages(game)[1:] == [
         ("Crew Shuttle", f"The Wizard goes for {first['name']} ({first['job']}) aboard the shuttle and kills them."),
         ("Crew Shuttle", f"The Wizard goes for {second['name']} ({second['job']}) aboard the shuttle and kills them. "
                          "The rest of the crew bring it down."),
@@ -465,31 +499,65 @@ def test_enough_crew_aboard_bring_a_threat_down_before_it_reaches_you_and_the_ne
         "The Space Pirate has slipped aboard the shuttle, and comes straight at you!"]
 
 
+def test_a_crew_member_killed_aboard_takes_the_threat_they_were_hiding_with_them(monkeypatch):
+    game = hold(boarded(department="Security", job="Security Guard"), left="energy_sword", right="fire_axe")
+    (host,) = seated(game, "Chef")
+    game.player_data["threats"] = [revealed("Alien", location=AT_THE_SHUTTLE_DOOR),
+                                   threat("Traitor", crew_name=host["name"], acts=1)]
+    rolls(monkeypatch, pick=picks(1, 0))
+    leaves_at = game.player_data["round"]["shuttle"]["until"]
+    shuttle_leaves(game)
+    rolls(monkeypatch, randint=lambda low, high: low)
+    game.perform("fight.attack", {})
+    game.perform("fight.attack", {})
+    alien, traitor = game.player_data["threats"]
+    assert messages(game)[-1] == ("Threat Dealt With", "You have destroyed the Alien.")
+    assert (alien["fate"], traitor["fate"], game.player_data["fight"]) == (
+        "destroyed by you", "killed aboard the shuttle before it was found out", None)
+    assert game.player_data["round"]["resolved_at"] == leaves_at
+
+
+def test_no_threat_makes_a_move_once_the_shuttle_has_left(monkeypatch):
+    rolls(monkeypatch)
+    game = board_shuttle(station())
+    (host,) = seated(game, "Chef")
+    leaves_at = game.player_data["round"]["shuttle"]["until"]
+    bot, traitor = game.player_data["threats"] = [
+        threat("Rogue Bot", next_act_at=leaves_at + 20),
+        threat("Traitor", crew_name=host["name"], next_act_at=leaves_at + 20)]
+    at(game, leaves_at, tick_round)
+    at(game, leaves_at + 20, tick_threats)
+    assert game.player_data["round"]["shuttle"]["state"] == "transit"
+    assert (bot["fate"], bot["acts"], traitor["fate"], traitor["acts"]) == ("never made a move", 0, None, 0)
+    assert (game.player_data["incidents"], alert_level(game.player_data)[0]) == ([], "Green")
+
+
 def test_the_shift_summary_says_what_became_of_each_threat():
-    game = station(threat(acts=0), threat("Alien", acts=2), revealed("Vampire"),
-                   threat("Cultist", acts=4, fate="arrested by Alex Chen"))
+    game = station(threat(acts=0, target="Sam Carter"), threat("Alien", acts=2, target="Alex Chen"),
+                   revealed("Vampire", target="Morgan Yu"),
+                   threat("Cultist", acts=4, fate="arrested by Alex Chen", target="Sally Ride"))
     assert threat_report(game.player_data) == [
-        ("The Wizard", "never made a move", "Out to put None out of action: foiled."),
-        ("The Alien", "was never found out", "Out to put None out of action: foiled."),
-        ("The Vampire", "still at large when the shuttle left", "Out to put None out of action: foiled."),
-        ("The Cultist", "arrested by Alex Chen", "Out to put None out of action: foiled."),
+        ("The Wizard", "never made a move", "Out to put Sam Carter out of action: foiled."),
+        ("The Alien", "was never found out", "Out to put Alex Chen out of action: foiled."),
+        ("The Vampire", "still at large when the shuttle left", "Out to put Morgan Yu out of action: foiled."),
+        ("The Cultist", "arrested by Alex Chen", "Out to put Sally Ride out of action: foiled."),
     ]
 
 
 def test_station_status_carries_the_alert_and_the_sightings():
     game = station(revealed(acts=4))
     game.open_panel("station_status")
-    alerts = {alert["text"]: alert["severity"] for alert in game.view()["panel"]["ctx"]["alerts"]}
+    alerts = {alert["text"]: alert["severity"] for alert in ctx(game)["alerts"]}
     assert alerts["Station alert level: Red"] == "critical"
     assert alerts["The Wizard was last seen in the Northeast Corner."] == "critical"
     game.player_data["game_clock"]["elapsed_seconds"] = 754
     status = game.view()["status"]
-    assert (status["alert"], status["alert_color"], status["clock"], status["sightings"]) == (
-        "Red", "#FF0000", "12m", ["The Wizard was last seen in the Northeast Corner."])
+    assert (status["alert"], status["alert_tone"], status["clock"], status["sightings"]) == (
+        "Red", "bad", "12m", ["The Wizard was last seen in the Northeast Corner."])
 
     game = station(threat(acts=1))
     game.open_panel("station_status")
-    alerts = {alert["text"]: alert["severity"] for alert in game.view()["panel"]["ctx"]["alerts"]}
+    alerts = {alert["text"]: alert["severity"] for alert in ctx(game)["alerts"]}
     assert alerts["Station alert level: Yellow"] == "caution"
 
 
@@ -499,7 +567,7 @@ def test_stowaways_are_fought_one_after_another(monkeypatch):
     game.player_data["round"]["shuttle"]["state"] = "transit"
     game.perform("fight.attack", {})
     game.perform("fight.attack", {})
-    wizard, pirate = game.player_data["threats"]
+    wizard, _ = game.player_data["threats"]
     assert wizard["fate"] == "beaten and arrested by you"
     assert game.player_data["fight"]["enemy"]["name"] == "the Space Pirate"
     assert game.player_data["fight"]["log"] == [
@@ -522,16 +590,15 @@ def test_unmasking_a_crew_threat_leaves_everyone_else_who_they_were(monkeypatch)
     game.player_data["threats"] = [threat("Traitor", crew_name=host["name"], acts=2)]
     doctor["warrant"] = True
     game.player_data["location"] = dict(doctor["location"])
-    game.scan_room_for_warrants("0,6")
+    scan_room_for_warrants(game, "0,6")
     rolls(monkeypatch)
     tick_threats(game)
     assert host not in game.station_crew
-    choice = game.view()["choice"]
-    game.perform("game.choose", {"id": choice["id"], "index": 0})
+    choose(game, "Arrest")
     assert doctor["in_jail"]
 
 
-def test_each_change_of_alert_level_is_announced_once(monkeypatch):
+def test_each_change_of_alert_level_is_announced_once():
     game = station(threat(acts=0, next_act_at=10 ** 6))
     wizard = game.player_data["threats"][0]
     tick_threats(game)
@@ -547,7 +614,7 @@ def test_each_change_of_alert_level_is_announced_once(monkeypatch):
         "The station is now at Yellow alert.", "The station is now at Orange alert.", "The station is now at Green alert."]
 
 
-def test_an_alert_change_is_not_heard_with_the_communication_array_off(monkeypatch):
+def test_an_alert_change_is_not_heard_with_the_communication_array_off():
     game = station(threat(acts=3, next_act_at=10 ** 6))
     game.player_data["station_power"]["system_levels"]["communication_array"] = 0
     tick_threats(game)

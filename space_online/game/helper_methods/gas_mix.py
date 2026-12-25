@@ -2,7 +2,9 @@
 A mixture is {"moles": {gas: mol}, "temp": kelvin}. Every container that holds gas uses these rules,
 with its own volume in litres and rated pressure in kPa."""
 
-from space_online.game.objects.gases import AIR, GASES, ROOM_TEMP, STANDARD_PRESSURE
+import math
+
+from space_online.game.objects.gases import GASES
 
 GAS_CONSTANT = 8.314
 SPACE_TEMP = 2.7
@@ -34,9 +36,9 @@ def heat_capacity(mix):
     return sum(moles * GASES[gas]["heat_capacity"] for gas, moles in mix["moles"].items())
 
 
-def pressure(mix, volume):
-    """kPa: with R in J per mol per K and the volume in litres, nRT / V comes out in kPa."""
-    return total_moles(mix) * GAS_CONSTANT * mix["temp"] / volume
+def kpa_at(moles, volume, temp):
+    """With R in J per mol per K and the volume in litres, nRT / V comes out in kPa."""
+    return moles * GAS_CONSTANT * temp / volume
 
 
 def moles_at(kpa, volume, temp):
@@ -44,13 +46,30 @@ def moles_at(kpa, volume, temp):
     return kpa * volume / (GAS_CONSTANT * temp)
 
 
-def standard_air(volume):
-    """Breathable air filling `volume` litres at standard pressure and room temperature."""
-    return mix_of(AIR, moles_at(STANDARD_PRESSURE, volume, ROOM_TEMP), ROOM_TEMP)
+def pressure(mix, volume):
+    return kpa_at(total_moles(mix), volume, mix["temp"])
 
 
 def partial_pressure(mix, volume, gas):
-    return mix["moles"].get(gas, 0) * GAS_CONSTANT * mix["temp"] / volume
+    return kpa_at(mix["moles"].get(gas, 0), volume, mix["temp"])
+
+
+def _of_role(mix, role):
+    return {gas: moles for gas, moles in mix["moles"].items() if GASES[gas]["role"] == role}
+
+
+def role_moles(mix, role):
+    return sum(_of_role(mix, role).values())
+
+
+def _richness(fuel, oxidizer):
+    return (fuel / FUEL_PARTS) / (oxidizer / OXIDIZER_PARTS)
+
+
+def balance(mix):
+    """The fuel in `mix` against its oxidizer, in the 2 : 3 ratio they burn in: 1 burns clean and more is rich."""
+    oxidizer = role_moles(mix, "oxidizer")
+    return _richness(role_moles(mix, "fuel"), oxidizer) if oxidizer else math.inf
 
 
 def _add(mix, gas, moles):
@@ -72,15 +91,26 @@ def merge(into, other):
         _add(into, gas, moles)
 
 
-def take(mix, moles):
-    """Removes up to `moles` from `mix` in its own proportions and returns them as a new mixture."""
-    total = total_moles(mix)
-    share = min(1.0, moles / total) if total else 0.0
+def take_share(mix, share):
+    """Removes `share` (0 to 1) of `mix` and returns it as a new mixture."""
     taken = {"moles": {}, "temp": mix["temp"]}
     for gas, amount in list(mix["moles"].items()):
         _add(taken, gas, amount * share)
         _add(mix, gas, -amount * share)
     return taken
+
+
+def take(mix, moles):
+    """Removes up to `moles` from `mix` in its own proportions and returns them as a new mixture."""
+    total = total_moles(mix)
+    return take_share(mix, min(1.0, moles / total) if total else 0.0)
+
+
+def move(source, into, moles=math.inf):
+    """Takes up to `moles` out of `source`, all of it unless told, pours them into `into` and returns what moved."""
+    moved = take(source, moles)
+    merge(into, moved)
+    return moved
 
 
 def convert(mix, gas, into, moles):
@@ -105,26 +135,23 @@ def readout(mix, volume):
 
 
 def _burning_fuels(mix, spark):
-    return {gas: moles for gas, moles in mix["moles"].items()
-            if GASES[gas]["role"] == "fuel" and (spark or mix["temp"] >= GASES[gas]["ignition"])}
-
-
-def _oxidizers(mix):
-    return {gas: moles for gas, moles in mix["moles"].items() if GASES[gas]["role"] == "oxidizer"}
+    return {gas: moles for gas, moles in _of_role(mix, "fuel").items()
+            if spark or mix["temp"] >= GASES[gas]["ignition"]}
 
 
 def can_burn(mix, spark=False):
     """True when there is an oxidizer and a fuel that is at its ignition temperature or has a spark."""
-    return bool(_burning_fuels(mix, spark)) and bool(_oxidizers(mix))
+    return bool(_burning_fuels(mix, spark)) and bool(_of_role(mix, "oxidizer"))
 
 
 def _react(mix, share, spark):
     """Burns `share` of what can react in the 2 fuel : 3 oxidizer ratio and returns the joules released."""
-    fuels, oxidizers = _burning_fuels(mix, spark), _oxidizers(mix)
+    fuels, oxidizers = _burning_fuels(mix, spark), _of_role(mix, "oxidizer")
     fuel, oxidizer = sum(fuels.values()), sum(oxidizers.values())
     # Each side's burnt share is worked out against the other side, so the limiting one reaches exactly 0.
-    fuel_share = share * min(1.0, (oxidizer / OXIDIZER_PARTS) / (fuel / FUEL_PARTS))
-    oxidizer_share = share * min(1.0, (fuel / FUEL_PARTS) / (oxidizer / OXIDIZER_PARTS))
+    rich = _richness(fuel, oxidizer)
+    fuel_share = share * min(1.0, 1 / rich)
+    oxidizer_share = share * min(1.0, rich)
     strength = sum(moles * GASES[gas]["strength"] for gas, moles in oxidizers.items()) / oxidizer
     joules = sum(moles * fuel_share * GASES[gas]["energy"] for gas, moles in fuels.items()) * strength
     for gas, moles in fuels.items():

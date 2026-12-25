@@ -1,43 +1,26 @@
 """Mining: the gear, the ores, the magnet, and the planets the station passes over with what lives on them."""
 
+from space_online.game.objects.item_table import by_id, item
+
 
 def _ore(item_id, name, description):
-    return {
-        "id": item_id,
-        "name": name,
-        "description": description,
-        "category": "Ore",
-        "attributes": {},
-        "actions": ["examine", "drop"],
-    }
+    return item(item_id, name, description, "Ore", ["drop"])
 
 
-MINING_ITEMS = {
-    "pickaxe": {
-        "id": "pickaxe",
-        "name": "Pickaxe",
-        "description": "A miner's pickaxe. It breaks rock, and anything else in the way.",
-        "category": "Tool",
-        "attributes": {"attack": 15},
-        "actions": ["examine", "equip", "drop"],
-    },
-    "blast_shield": {
-        "id": "blast_shield",
-        "name": "Blast Shield",
-        "description": "A heavy shield for working close to blasting charges. It stops a lot.",
-        "category": "Tool",
-        "attributes": {"attack": 2, "block": 50},
-        "actions": ["examine", "equip", "drop"],
-    },
-    "iron_ore": _ore("iron_ore", "Iron Ore", "A lump of rusty brown iron ore."),
-    "copper_ore": _ore("copper_ore", "Copper Ore", "Ore streaked with green and orange copper."),
-    "quartz": _ore("quartz", "Quartz", "A cloudy chunk of quartz."),
-    "titanium_ore": _ore("titanium_ore", "Titanium Ore", "Dense grey ore, prized for hull plating."),
-    "gold_ore": _ore("gold_ore", "Gold Ore", "Rock shot through with veins of gold."),
-    "ice_diamond": _ore("ice_diamond", "Ice Diamond", "A diamond formed in ice, cold to the touch."),
-    "emberite": _ore("emberite", "Emberite", "A glowing orange crystal that never quite cools."),
-    "plasma_crystal": _ore("plasma_crystal", "Plasma Crystal", "A crystal that hums with stored energy."),
-}
+MINING_ITEMS = by_id(
+    item("pickaxe", "Pickaxe", "A miner's pickaxe. It breaks rock, and anything else in the way.",
+         "Tool", ["equip", "drop"], attack=15),
+    item("blast_shield", "Blast Shield", "A heavy shield for working close to blasting charges. It stops a lot.",
+         "Tool", ["equip", "drop"], attack=2, block=50),
+    _ore("iron_ore", "Iron Ore", "A lump of rusty brown iron ore."),
+    _ore("copper_ore", "Copper Ore", "Ore streaked with green and orange copper."),
+    _ore("quartz", "Quartz", "A cloudy chunk of quartz."),
+    _ore("titanium_ore", "Titanium Ore", "Dense grey ore, prized for hull plating."),
+    _ore("gold_ore", "Gold Ore", "Rock shot through with veins of gold."),
+    _ore("ice_diamond", "Ice Diamond", "A diamond formed in ice, cold to the touch."),
+    _ore("emberite", "Emberite", "A glowing orange crystal that never quite cools."),
+    _ore("plasma_crystal", "Plasma Crystal", "A crystal that hums with stored energy."),
+)
 
 # Credits the Mining Bay pays for each ore.
 ORE_VALUES = {
@@ -55,8 +38,9 @@ MAGNET_ORES = ("iron_ore", "copper_ore", "quartz")
 MAGNET_SECONDS_PER_ROCK = 60
 MAGNET_MAX_ROCKS = 10
 
-# What the Miner charges other crew for common ore.
-MINER_STAND_PRICES = {"iron_ore": 20, "copper_ore": 30, "quartz": 40}
+# The Miner charges other crew this many times what the Mining Bay pays for common ore.
+MINER_STAND_MARKUP = 2.5
+MINER_STAND_PRICES = {ore_id: round(ORE_VALUES[ore_id] * MINER_STAND_MARKUP) for ore_id in MAGNET_ORES}
 MINING_GEAR_IDS = ("pickaxe", "blast_shield")
 
 # A monster's "attack" is its (low, high) blunt damage; "extra" is a (damage type, amount) it adds to each hit.

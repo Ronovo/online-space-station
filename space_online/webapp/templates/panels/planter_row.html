@@ -1,15 +1,14 @@
 {% import "game/_ui.html" as ui %}
-{{ ui.panel_header("Botany Lab Plants - Row " ~ p.row_number, "Back", "panel.back") }}
 <p class="center">You observe the plants growing in this hydroponic row.</p>
 <div class="planters">
   {% for card in p.cards %}
   <div class="planter-card">
-    <p class="planter-title" style="color: {{ 'lightgreen' if card.occupied else 'white' }}">{{ card.title }}</p>
-    <p style="color: {{ card.stage_color }}">{{ card.stage }}</p>
-    <p class="small" style="color: {{ card.time_color }}">{{ card.time }}</p>
+    <p class="planter-title{% if card.occupied %} tone-ok{% endif %}">{{ card.title }}</p>
+    <p{% if card.stage_tone %} class="tone-{{ card.stage_tone }}"{% endif %}>{{ card.stage }}</p>
+    <p class="small tone-{{ card.time_tone }}">{{ card.time }}</p>
     {% if card.buffs %}
     <div class="buffs">
-      {% for label, color in card.buffs %}<span class="buff" style="color: {{ color }}">{{ label }}</span>{% endfor %}
+      {% for label in card.buffs %}<span class="buff">{{ label }}</span>{% endfor %}
     </div>
     {% endif %}
     <div class="planter-actions">

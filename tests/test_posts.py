@@ -1,19 +1,13 @@
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 
-from helpers import buttons, crew, hurt_badly, in_room, last_message, new_game, nobody_covers
+from helpers import buttons, crew, fresh_interpreter, hurt_badly, in_room, last_message, new_game, nobody_covers
 from space_online.game.helper_methods.hazards import set_hazard
 from space_online.game.helper_methods.posts import ASLEEP, AWAY, HAZARD, HURT, JAILED, PLAYER, VACANT, post_status
 from space_online.game.maps.donut import BOTANY_KEY
 
 
 def test_posts_imports_on_its_own():
-    result = subprocess.run([sys.executable, "-c", "import space_online.game.helper_methods.posts"],
-                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
+    fresh_interpreter("import space_online.game.helper_methods.posts")
 
 
 def jailed(game, holder):

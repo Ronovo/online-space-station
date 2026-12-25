@@ -46,7 +46,7 @@ function fakeServer() {
 async function boot(screenHtml = '', initial = {}) {
   document.head.innerHTML = '<meta name="csrf-token" content="token-1">';
   document.body.innerHTML = `
-    <div id="connection" class="connection hidden">Connection lost. Retrying…</div>
+    <div id="connection" class="connection hidden">Connection lost. Your last action may not have gone through.</div>
     <div class="game-window" id="screen" data-act-url="/api/act" data-home-url="/home">${screenHtml}</div>
     <div id="modal" class="modal hidden"><div class="modal-box">
       <h3 id="modal-title"></h3><p id="modal-message"></p><div id="modal-buttons" class="button-row"></div>
@@ -122,6 +122,22 @@ describe('choices', () => {
     expect([$('modal-title').textContent, modalButtons()]).toEqual(['Drop', ['Yes']]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(modalShown()).toBe(false);
+  });
+
+  it('leaves the keyboard where it is when a question arrives on a tick', async () => {
+    await boot('<input id="reason">');
+    $('reason').focus();
+    server.replies.push(reply({ hash: 'h0', choice: pick }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([modalShown(), document.activeElement.id]).toEqual([true, 'reason']);
+  });
+
+  it('moves the keyboard to a question the player has just raised', async () => {
+    await boot('<button type="button" id="call" data-action="room.call_shuttle">Call</button>');
+    $('call').focus();
+    server.replies.push(reply({ hash: 'h0', choice: pick }));
+    await click($('call'));
+    expect(document.activeElement.textContent).toBe('Yes');
   });
 });
 
@@ -256,6 +272,47 @@ describe('player actions', () => {
     expect($('screen').innerHTML).toBe('<p>Quarters</p>');
   });
 
+  it('shows the fields as the server sent them after a click', async () => {
+    const panel = (reason) => `<input id="reason" value="${reason}">
+      <button type="button" id="save" data-action="panel.save">Save</button>`;
+    await boot(panel(''));
+    $('reason').value = 'Theft';
+    server.replies.push(reply({ hash: 'h1', html: panel('Theft, twice'), choice: null }));
+    await click($('save'));
+    expect($('reason').value).toBe('Theft, twice');
+  });
+
+  it('sends actions one at a time, each with the hash the reply before it set', async () => {
+    await boot('<button type="button" id="first" data-action="room.first">First</button>'
+      + '<button type="button" id="second" data-action="room.second">Second</button>');
+    let answer;
+    server.replies.push(() => new Promise((resolve) => { answer = resolve; }));
+    $('first').click();
+    $('second').click();
+    await settle();
+    expect(actions()).toEqual(['room.first']);
+    answer(reply({ hash: 'h1', html: '<p>done</p>', choice: null }));
+    await settle();
+    expect(server.calls.map(({ action, hash }) => [action, hash])).toEqual(
+      [['room.first', 'h0'], ['room.second', 'h1']]);
+  });
+
+  it('keeps the keyboard on the field whose change or form redrew the screen', async () => {
+    const panel = (level) => `<input id="level" type="range" value="${level}" data-action="panel.set_level">
+      <form id="fine" data-action="panel.confirm"><input id="reason" autofocus><input id="amount"></form>`;
+    await boot(panel(3));
+    $('level').focus();
+    server.replies.push(reply({ hash: 'h1', html: panel(4), choice: null }));
+    $('level').dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect([$('level').value, document.activeElement.id]).toEqual(['4', 'level']);
+    $('amount').focus();
+    server.replies.push(reply({ hash: 'h2', html: panel(5), choice: null }));
+    $('fine').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement.id).toBe('amount');
+  });
+
   it('applies a reply that leaves out the choice', async () => {
     await boot('<p>old</p>');
     server.replies.push(reply({ hash: 'h1', html: '<p>new</p>' }));
@@ -315,6 +372,57 @@ describe('player actions', () => {
   });
 });
 
+describe('the keyboard on buttons', () => {
+  const add = (index, label) => `<button type="button" data-action="panel.add" data-args='{"index": ${index}}'>`
+    + `${label}</button>`;
+  const mixer = (count, rum = add(2, 'Add Rum')) => `<p>${count} in the glass</p>${add(1, 'Add Vodka')}${rum}`;
+  const rum = () => $('screen').querySelectorAll('button')[1];
+  const press = (key) => document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+
+  it('stays on a button pressed with a key when the redraw still has it', async () => {
+    await boot(mixer(0));
+    rum().focus();
+    press('Enter');
+    server.replies.push(reply({ hash: 'h1', html: mixer(1), choice: null }));
+    await click(rum());
+    expect($('screen').textContent).toContain('1 in the glass');
+    expect(document.activeElement).toBe(rum());
+  });
+
+  it('stays on a button reached with a key when the clock redraws the screen', async () => {
+    await boot(mixer(0));
+    press('Tab');
+    rum().focus();
+    await tickTo(mixer(1));
+    expect(document.activeElement).toBe(rum());
+  });
+
+  it('is not moved to a button the player clicked with the mouse', async () => {
+    await boot(mixer(0));
+    press('Tab');
+    rum().dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    rum().focus();
+    server.replies.push(reply({ hash: 'h1', html: mixer(1), choice: null }));
+    await click(rum());
+    expect($('screen').textContent).toContain('1 in the glass');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('is let go when the button is greyed out, gone, or only looks alike', async () => {
+    await boot(mixer(0));
+    press('Tab');
+    const greyedOut = add(2, 'Add Rum').replace('>', ' disabled>');
+    const lookalikes = '<button type="button" data-action="panel.remove" data-args=\'{"index": 2}\'>Remove</button>'
+      + add(3, 'Add Gin');
+    for (const [step, redraw] of [mixer(1, greyedOut), mixer(2, lookalikes), '<p>Hallway</p>'].entries()) {
+      await tickTo(mixer(0), `back-${step}`);
+      rum().focus();
+      await tickTo(redraw, `redraw-${step}`);
+      expect(document.activeElement).toBe(document.body);
+    }
+  });
+});
+
 describe('getting hurt', () => {
   const bar = (health) => `<span data-health="${health}">Health ${health}%</span>`;
   const hurt = () => $('screen').classList.contains('hurt');
@@ -370,9 +478,24 @@ describe('share trading', () => {
     await click($('nowhere'));
     expect(server.calls).toEqual([]);
   });
+
+  it('works the total out again when the clock redraws the panel', async () => {
+    await boot(panel);
+    await type('9');
+    await tickTo(panel);
+    expect([$('shares-input').value, ...totals()]).toEqual(['9', 'Total: 112.50', true, true]);
+  });
 });
 
 describe('the connection', () => {
+  let logged;
+
+  beforeEach(() => {
+    logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  const warned = () => !$('connection').classList.contains('hidden');
+
   it('follows a redirect the server asks for', async () => {
     await boot();
     server.replies.push(reply({ redirect: '/character/new' }));
@@ -397,9 +520,42 @@ describe('the connection', () => {
     expect(browser.href).toBe('/home');
   });
 
+  it('warns and stays in the game when the server fails with an error page', async () => {
+    await boot();
+    server.replies.push(reply({}, { status: 500, type: 'text/html' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([browser.href, warned()]).toEqual(['', true]);
+  });
+
+  it('gives up on a request that never answers, warns and asks again', async () => {
+    await boot();
+    const stuck = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(stuck.signal);
+    server.replies.push(() => new Promise((_resolve, reject) => {
+      stuck.signal.addEventListener('abort', () => reject(stuck.signal.reason));
+    }));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect([actions(), warned()]).toEqual([['tick'], false]);
+    expect(timeout).toHaveBeenCalledWith(10000);
+    expect(server.fetch.mock.calls[0][1].signal).toBe(stuck.signal);
+    stuck.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    await settle();
+    expect([warned(), logged.mock.calls]).toEqual([true, [[stuck.signal.reason]]]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([actions(), warned()]).toEqual([['tick', 'tick'], false]);
+  });
+
+  it('logs what went wrong when a reply cannot be applied', async () => {
+    await boot();
+    const broken = new SyntaxError('Unexpected end of JSON input');
+    server.replies.push({ ...reply({}), json: async () => { throw broken; } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([warned(), logged.mock.calls]).toEqual([true, [[broken]]]);
+  });
+
   it('warns while the server fails and clears the warning when it answers', async () => {
     await boot();
-    server.replies.push(reply({ error: 'boom' }, { status: 500 }), () => Promise.reject(new TypeError('offline')));
+    server.replies.push(reply({}, { status: 500, type: 'text/html' }), () => Promise.reject(new TypeError('offline')));
     await vi.advanceTimersByTimeAsync(1000);
     expect($('connection').classList.contains('hidden')).toBe(false);
     await vi.advanceTimersByTimeAsync(1000);
@@ -413,6 +569,6 @@ describe('the connection', () => {
     server.replies.push(() => Promise.reject(new TypeError('offline')), reply({ hash: 'h0', choice: pick }));
     await click($('modal-buttons').querySelector('button'));
     await vi.advanceTimersByTimeAsync(1000);
-    expect(modalButtons()).toEqual(['Yes', 'No']);
+    expect([modalShown(), modalButtons()]).toEqual([true, ['Yes', 'No']]);
   });
 });

@@ -1,21 +1,22 @@
+from space_online.game.helper_methods.item_actions import item_scanner
 from space_online.game.helper_methods.mixing import (
     MixingStation,
     RecipeBook,
     Supply,
     match_recipe,
+    recipe_entry,
     register_mixing_station,
     register_recipe_book,
+    stocked_shelf,
 )
 from space_online.game.helper_methods.ui_panels import current_feedback, panel_action, register_panel, set_feedback
 from space_online.game.maps.donut import CHEMISTRY_KEY
 from space_online.game.objects.chemicals import (
-    COMPOUNDS,
-    DISPENSER,
-    DISPENSER_CHEMICALS,
+    COMPOUND_IDS,
     MAX_BEAKER_CHEMICALS,
     PROCESSOR_RESULTS,
     get_compound_feedback,
-    reagent_of,
+    reagent_type_of,
 )
 from space_online.game.objects.items import (
     GAS_TANK_ID,
@@ -23,17 +24,16 @@ from space_online.game.objects.items import (
     format_inventory_label,
     get_item_definition,
     heals_text,
+    item_name,
     item_quantity,
-    item_scanner,
     remove_one_from_inventory,
     tank_readout,
 )
 from space_online.game.special_rooms.shared import (
     SpecialRoomBase,
-    available_npc,
     button,
-    npc_contact_widgets,
     room_action,
+    scientist_widgets,
     send_to_stores,
     text_line,
 )
@@ -47,14 +47,13 @@ def chemical_reading(item):
         return tank_readout(item)
     attributes = item.get("attributes") or {}
     facts = []
-    reagent = reagent_of(item)
-    if reagent:
-        facts.append(f"Goes into the beaker as {reagent}.")
+    reagent_type = reagent_type_of(item)
+    if reagent_type:
+        facts.append(f"Goes into the beaker as {item_name(reagent_type)}.")
     if item.get("id") in PROCESSOR_RESULTS:
-        facts.append(f"The processor makes {get_item_definition(PROCESSOR_RESULTS[item['id']])['name']} of it.")
-    compound = next((details for details in COMPOUNDS.values() if details["item"] == item.get("id")), None)
-    if compound:
-        facts.append(f"A compound of {', '.join(compound['ingredients'])}.")
+        facts.append(f"The processor makes {item_name(PROCESSOR_RESULTS[item['id']])} of it.")
+    if item.get("id") in COMPOUND_IDS:
+        facts.append(f"A compound of {recipe_entry(item['id'])['ingredients']}.")
     if heals_text(item):
         facts.append(f"Treats: {heals_text(item)}.")
     if attributes.get("alcohol_content"):
@@ -62,16 +61,11 @@ def chemical_reading(item):
     return " ".join(facts) or "No chemical properties on record."
 
 
-def _dispenser_shelf(game):
-    return {"All": ("All Chemicals", DISPENSER_CHEMICALS),
-            **{name: (name, chemicals) for name, chemicals in DISPENSER.items()}}
-
-
 def _carried_reagents(game):
-    """{chemical: count} of what the inventory's liquids and reagents can add to the beaker."""
+    """{chemical id: count} of what the inventory's liquids and reagents can add to the beaker."""
     counts = {}
     for item in game.player_data["inventory"]:
-        chemical = reagent_of(item)
+        chemical = reagent_type_of(item)
         if chemical:
             counts[chemical] = counts.get(chemical, 0) + item_quantity(item)
     return counts
@@ -80,20 +74,21 @@ def _carried_reagents(game):
 def _use_reagent(game, chemical):
     """Pour one inventory item that gives chemical into the beaker."""
     inventory = game.player_data["inventory"]
-    index = next(i for i, item in enumerate(inventory) if reagent_of(item) == chemical)
+    index = next(i for i, item in enumerate(inventory) if reagent_type_of(item) == chemical)
     remove_one_from_inventory(game.player_data, index)
 
 
 def _mix_compound(game, ingredients):
-    compound, recipe = match_recipe(COMPOUNDS, ingredients)
+    compound = match_recipe(COMPOUND_IDS, ingredients)
     if not compound:
         return {"text": f"The mixture fizzles into grey sludge. {get_compound_feedback(ingredients)}",
-                "color": "red"}
-    add_to_inventory(game.player_data, get_item_definition(recipe["item"]))
-    game.add_note(f"Mixed {compound} at the chemical dispenser.")
+                "tone": "bad"}
+    made = add_to_inventory(game.player_data, get_item_definition(compound))
+    game.add_note(f"Mixed {made['name']} at the chemical dispenser.")
     return {
-        "text": f"Success! You've made {compound}.\n{recipe['desc']}\nIt has been added to your inventory.",
-        "color": "lightgreen",
+        "text": f"Success! You've made {made['name']}.\n{made['description']}\n"
+                "It has been added to your inventory.",
+        "tone": "ok",
     }
 
 
@@ -106,7 +101,7 @@ DISPENSER_STATION = register_mixing_station(MixingStation(
     mix_label="Mix Compound",
     idle_text="Add chemicals to the beaker and mix a compound",
     capacity=MAX_BEAKER_CHEMICALS,
-    shelf=_dispenser_shelf,
+    shelf=stocked_shelf("dispenser", "All Chemicals", (("Elements", "Elements"), ("Solvents", "Solvents"))),
     mix=_mix_compound,
     supplies=(Supply(key="Inventory", heading="From Your Inventory", counts=_carried_reagents, take=_use_reagent),),
     book="formulas",
@@ -115,9 +110,9 @@ DISPENSER_STATION = register_mixing_station(MixingStation(
 register_recipe_book(RecipeBook(
     panel="formulas",
     title="Scientist's Formula Book",
-    recipes=COMPOUNDS,
+    recipes=COMPOUND_IDS,
     categories=(("all", "All Formulas"),),
-    sections=lambda category: [("COMPOUNDS", sorted(COMPOUNDS))],
+    sections={"all": [("COMPOUNDS", sorted(COMPOUND_IDS, key=item_name))]},
 ))
 
 
@@ -161,33 +156,20 @@ class Chemistry(SpecialRoomBase):
     CONTACT_POSTS = {"Scientist": DOOR_KEY}
 
     def room_options(self):
-        widgets = npc_contact_widgets(
-            self.game,
-            "Scientist",
-            self.DOOR_KEY,
-            talk_label="Talk to Scientist",
-            talk_action="talk_to_scientist",
-            absent_flavor="The scientist is away from the lab.",
-        )
-        return widgets + self.back_to_station_menu()
+        return scientist_widgets(self)
 
-    def mode_buttons(self, mode):
-        if mode != "chemistry_station" or not self.station_allowed(mode):
-            return None
+    def station_buttons(self, mode):
         return [
             text_line("Chemistry Station Controls", style="title"),
             button("Chemical Dispenser", "room.access_dispenser"),
             button("Processor", "room.access_processor"),
             button("Formula Book", "room.show_formulas"),
             button("Send Remedies to MedBay", "room.send_remedies"),
-            button("Back to Station Menu", "room.set_mode", mode="menu"),
         ]
 
-    @room_action
+    @room_action(npc="Scientist")
     def talk_to_scientist(self):
-        if available_npc(self.game, "Scientist", self.DOOR_KEY):
-            self.game.alert("Scientist", "The scientist doesn't look up from a bubbling flask. 'Don't touch "
-                                         "anything.'")
+        self.game.alert("Scientist", "The scientist doesn't look up from a bubbling flask. 'Don't touch anything.'")
 
     @room_action(station="chemistry_station")
     def access_dispenser(self):

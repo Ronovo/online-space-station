@@ -16,7 +16,7 @@
 <h2>Job events</h2>
 <ul>
   <li><b>Solar Panels Offline</b>: the array shuts down. Switch it back on from the Engineering Panel. It doesn't
-    happen again within {{ facts.events.SOLAR_TRIP_COOLDOWN_SECONDS // 60 }} minutes.</li>
+    happen again within {{ facts.job_events.SOLAR_TRIP_COOLDOWN_SECONDS // 60 }} minutes.</li>
   <li><b>System Fault</b>: one of {{ facts.faultable|join(", ") }} faults and shuts off. Carry Basic Tools or a Repair Tool and
     press <b>Repair</b> on the panel. See {{ w.link("Engineering") }}.</li>
 </ul>
